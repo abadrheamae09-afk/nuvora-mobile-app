@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:nuvora_driver/core/data/driver_store.dart';
 import 'package:nuvora_driver/core/theme/nuvora_theme.dart';
 import 'package:nuvora_driver/features/shared/widgets/driver_ui.dart';
+import 'package:nuvora_driver/features/trips/screens/driver_scan_screen.dart';
 
 class DriverManifestScreen extends StatefulWidget {
   const DriverManifestScreen({
@@ -166,6 +167,33 @@ class _DriverManifestScreenState extends State<DriverManifestScreen> {
                     ),
                     const SizedBox(height: 18),
                   ],
+                  if (trip.status != TripStatus.completed &&
+                      trip.originScanned < trip.parcelCount) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 46,
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.of(context)
+                              .push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) =>
+                                      DriverScanScreen(tripCode: trip.code),
+                                ),
+                              )
+                              .then((_) => setState(() {}));
+                        },
+                        icon: const Icon(Icons.qr_code_scanner_rounded),
+                        label: Text(
+                          'Scan QR to confirm '
+                          '${trip.missingOriginScans} '
+                          '${trip.missingOriginScans == 1 ? 'parcel' : 'parcels'} '
+                          'on board',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
                   TextField(
                     controller: _search,
                     onChanged: (value) => setState(() => _query = value),
@@ -209,19 +237,21 @@ class _DriverManifestScreenState extends State<DriverManifestScreen> {
                         size: 17,
                       ),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'Container scanning and discrepancy reports are '
-                          'planned for a later version.',
-                          style: TextStyle(
+                          trip.status == TripStatus.completed
+                              ? 'This trip is closed. Its QR scans stay on '
+                                    'record for the hub.'
+                              : 'Scan each parcel\'s QR from the button above '
+                                    'to confirm the station handover and mark '
+                                    'it as on board.',
+                          style: const TextStyle(
                             color: VColors.muted,
                             fontSize: 11,
                             height: 1.5,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      const LaterPill(),
                     ],
                   ),
                 ],

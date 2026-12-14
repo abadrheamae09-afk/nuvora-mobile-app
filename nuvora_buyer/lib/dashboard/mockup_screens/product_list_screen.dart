@@ -12,7 +12,8 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../../core/api/buyer_api.dart';
 import '../../core/navigation/buyer_nav_bar.dart';
-import 'product_details_screen.dart';
+import '../../core/widgets/buyer_product_image.dart';
+import '../../core/widgets/buyer_top_actions.dart';
 
 class _Colors {
   static const surface = Color(0xFFFCF9F8);
@@ -55,6 +56,20 @@ String _money(num value) {
   }
 
   return '₱$buffer${parts.length > 1 ? '.${parts.last}' : ''}';
+}
+
+int _soldOf(Map<String, dynamic> product) {
+  final raw = product['sold_count'] ?? product['sold'];
+  return raw is num ? raw.toInt() : 0;
+}
+
+String _soldShort(int sold) {
+  if (sold <= 0) return '';
+  if (sold >= 1000) {
+    final k = sold / 1000;
+    return '${k.toStringAsFixed(1)}k pcs sold';
+  }
+  return '$sold pcs sold';
 }
 
 class MockupProductListScreen extends StatefulWidget {
@@ -125,7 +140,16 @@ class _MockupProductListScreenState extends State<MockupProductListScreen> {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         foregroundColor: const Color(0xFF012114),
-        title: Text(widget.title, style: _playfair()),
+        title: Text(
+          widget.title,
+          style: _playfair(),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: const [
+          BuyerTopActions(iconColor: Color(0xFF012114)),
+          SizedBox(width: 6),
+        ],
       ),
       body: _buildBody(),
       bottomNavigationBar: const BuyerNavBar(),
@@ -211,12 +235,12 @@ class _MockupProductListScreenState extends State<MockupProductListScreen> {
         final product = _products[index];
         return _ProductTile(
           product: product,
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => MockupProductDetailsScreen(product: product),
-            ),
-          ),
+          onTap: () {
+            final id = buyerProductIdOf(product);
+            if (id > 0) {
+              openBuyerProduct(context, id, from: BuyerTab.home);
+            }
+          },
         );
       },
     );
@@ -260,18 +284,13 @@ class _ProductTile extends StatelessWidget {
                   Positioned.fill(
                     child: Container(
                       color: _Colors.imageBg,
-                      child: image.isEmpty
-                          ? const Icon(Icons.image_outlined,
-                              size: 36, color: _Colors.outline)
-                          : Image.network(
-                              image,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => const Icon(
-                                Icons.image_not_supported_outlined,
-                                size: 32,
-                                color: _Colors.outline,
-                              ),
-                            ),
+                      child: BuyerProductImage(
+                        url: image,
+                        label: product['name']?.toString(),
+                        iconSize: 36,
+                        backgroundColor: _Colors.imageBg,
+                        placeholderColor: _Colors.outline,
+                      ),
                     ),
                   ),
                   if (discount > 0)
@@ -377,6 +396,18 @@ class _ProductTile extends StatelessWidget {
                                 : _Colors.secondary,
                           ),
                         ),
+                        if (_soldOf(product) > 0) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            _soldShort(_soldOf(product)),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _jakarta(
+                              size: 9,
+                              color: _Colors.outline,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ],

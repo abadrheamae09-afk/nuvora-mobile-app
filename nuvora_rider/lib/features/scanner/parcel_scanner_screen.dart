@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../theme/app_colors.dart';
 
@@ -71,6 +72,82 @@ class _ParcelScannerScreenState extends State<ParcelScannerScreen> {
           final wanted = value.trim().toLowerCase();
           return code.contains(wanted) || wanted.contains(code);
         });
+  }
+
+  /// Opens this app's settings so a denied camera permission can be granted.
+  /// The scanner is started again when the rider comes back.
+  Future<void> _openSettings() async {
+    try {
+      await openAppSettings();
+    } catch (_) {
+      // Some devices have no settings screen for the app.
+    }
+    if (!mounted) return;
+    try {
+      await _camera.start();
+    } catch (_) {
+      // Still denied; the error card stays with its buttons.
+    }
+  }
+
+  Widget _cameraError(BuildContext context, MobileScannerException error) {
+    final denied = error.errorCode == MobileScannerErrorCode.permissionDenied;
+
+    return Container(
+      color: Colors.black,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            denied ? Icons.no_photography_outlined : Icons.camera_alt_outlined,
+            color: AppColors.gold,
+            size: 40,
+          ),
+          const SizedBox(height: 14),
+          Text(
+            denied ? 'Camera permission is off' : 'The camera could not start',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            denied
+                ? 'Allow camera access in the app settings, then come back '
+                      'to scan parcels.'
+                : 'Close this screen and try again, or enter the code '
+                      'manually.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Color(0xCCFFFFFF),
+              fontSize: 12.5,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _openSettings,
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.settings_outlined, size: 18),
+            label: const Text('Open settings'),
+          ),
+          const SizedBox(height: 4),
+          TextButton(
+            onPressed: _enterManually,
+            style: TextButton.styleFrom(foregroundColor: AppColors.gold),
+            child: const Text('Enter the code manually'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _enterManually() async {
@@ -150,6 +227,7 @@ class _ParcelScannerScreenState extends State<ParcelScannerScreen> {
               children: [
                 MobileScanner(
                   controller: _camera,
+                  errorBuilder: _cameraError,
                   onDetect: (capture) {
                     for (final barcode in capture.barcodes) {
                       final raw = barcode.rawValue;

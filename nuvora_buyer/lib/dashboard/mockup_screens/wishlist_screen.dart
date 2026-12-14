@@ -9,9 +9,14 @@
 // ============================================================
 
 import 'package:flutter/material.dart';
+import '../../core/api/buyer_api.dart';
+import '../../core/data/buyer_guest_wishlist.dart';
+import '../../core/media/buyer_images.dart';
 import '../../core/navigation/buyer_nav_bar.dart';
+import '../../core/widgets/buyer_add_to_cart_modal.dart';
+import '../../core/widgets/buyer_product_image.dart';
+import 'cart_screen.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'product_details_screen.dart';
 
 // ── Design tokens for this screen (from the redesign) ───────
 class _WColors {
@@ -69,11 +74,39 @@ TextStyle _playfair({
       height: height,
     );
 
+// Wishlist rows arrive as JSON; the backend can send a number or a numeric
+// string, so every figure is read through these instead of a hard cast.
+double _toDouble(dynamic value) {
+  if (value is num) return value.toDouble();
+  return double.tryParse('${value ?? ''}'.trim()) ?? 0;
+}
+
+double? _toDoubleOrNull(dynamic value) {
+  if (value is num) return value.toDouble();
+  final text = '${value ?? ''}'.trim();
+  if (text.isEmpty) return null;
+  return double.tryParse(text);
+}
+
+int? _toIntOrNull(dynamic value) {
+  if (value is num) return value.toInt();
+  return int.tryParse('${value ?? ''}'.trim());
+}
+
 String _peso(double v) {
   final parts = v.toStringAsFixed(2).split('.');
   final whole = parts[0]
       .replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
   return '₱$whole.${parts[1]}';
+}
+
+String _soldShort(int sold) {
+  if (sold <= 0) return '';
+  if (sold >= 1000) {
+    final k = sold / 1000;
+    return '${k.toStringAsFixed(1)}k pcs sold';
+  }
+  return '$sold pcs sold';
 }
 
 // How the stock / status chip under the product name looks.
@@ -84,6 +117,8 @@ enum _BadgeStyle { light, amber, sale, muted }
 
 class _WishlistItem {
   _WishlistItem({
+    this.id = 0,
+    this.imageUrl,
     required this.name,
     required this.price,
     required this.color,
@@ -96,7 +131,14 @@ class _WishlistItem {
     this.extra,
     this.oldPrice,
     this.inStock = true,
+    this.sold = 0,
   });
+
+  /// The product id (`/products/{id}`), 0 when the row has no product.
+  final int id;
+
+  /// The saved card photo, when the wishlist row has one.
+  final String? imageUrl;
 
   final String name;
   final double price;
@@ -110,6 +152,7 @@ class _WishlistItem {
   final String? extra;
   final double? oldPrice;
   final bool inStock;
+  final int sold;
 
   bool get onSale => oldPrice != null;
 }
@@ -117,7 +160,10 @@ class _WishlistItem {
 enum _Filter { all, inStock, onSale }
 
 class MockupWishlistScreen extends StatefulWidget {
-  const MockupWishlistScreen({super.key});
+  const MockupWishlistScreen({super.key, this.showNavBar = true});
+
+  /// False when hosted by [BuyerTabShell].
+  final bool showNavBar;
 
   @override
   State<MockupWishlistScreen> createState() => _MockupWishlistScreenState();
@@ -128,86 +174,292 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
   _Filter _filter = _Filter.all; // view-only filter
   bool _showBanner = true; // design-only banner dismiss
 
-  final List<_WishlistItem> _items = [
-    _WishlistItem(
-      name: 'Ceramic Plant Pot',
-      price: 349,
-      color: const Color(0xFF16A34A),
-      seller: 'Ria Clothing Store',
-      icon: Icons.local_florist_outlined,
-      badge: 'NEW',
-      badgeStyle: _BadgeStyle.light,
-      status: 'In Stock',
-      statusStyle: _StatusStyle.inStock,
-    ),
-    _WishlistItem(
-      name: 'Wrap Midi Dress — Rose',
-      price: 1199,
-      color: const Color(0xFFEC4899),
-      seller: 'Ria Clothing Store',
-      icon: Icons.checkroom_outlined,
-      badge: 'FEW LEFT',
-      badgeStyle: _BadgeStyle.amber,
-      status: 'Only 2 left',
-      statusStyle: _StatusStyle.fewLeft,
-      extra: 'Size: M',
-    ),
-    _WishlistItem(
-      name: 'Alpha Arbutin 2% + HA Serum',
-      price: 649,
-      oldPrice: 750,
-      color: const Color(0xFFA855F7),
-      seller: 'The Ordinary',
-      icon: Icons.spa_outlined,
-      badge: '-13% OFF',
-      badgeStyle: _BadgeStyle.sale,
-      status: 'Price Dropped',
-      statusStyle: _StatusStyle.inStock,
-    ),
-    _WishlistItem(
-      name: 'Hand-thrown Terracotta Planter',
-      price: 480,
-      color: const Color(0xFFF59E0B),
-      seller: 'Green Haven',
-      icon: Icons.yard_outlined,
-      badge: 'HANDMADE',
-      badgeStyle: _BadgeStyle.muted,
-      status: 'Low Stock',
-      statusStyle: _StatusStyle.neutral,
-      extra: 'Diameter: 18cm',
-      inStock: false,
-    ),
-  ];
+  /// The signed-in buyer's real wishlist (the website's `wishlists` rows).
+  List<_WishlistItem> _items = <_WishlistItem>[];
+  bool _loading = true;
+  String? _error;
 
-  void _remove(int index) {
-    setState(() => _items.removeAt(index));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Text('Removed from wishlist'),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () {},
+  @override
+  void initState() {
+    super.initState();
+    _loadWishlist();
+  }
+
+  void _snack(String message, {bool error = false}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                error
+                    ? Icons.error_outline_rounded
+                    : Icons.check_circle_outline_rounded,
+                size: 18,
+                color: Colors.white,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: _jakarta(color: Colors.white, weight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: error ? _WColors.danger : _WColors.forest,
+          behavior: SnackBarBehavior.floating,
         ),
-      ),
+      );
+  }
+
+  void _openCart() {
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const MockupCartScreen()),
     );
   }
 
-  void _addToCart(int index) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${_items[index].name} added to cart'),
-        backgroundColor: _WColors.forest,
-      ),
-    );
+  Future<void> _loadWishlist() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    try {
+      // Signed in: the website's own `wishlists` rows. Signed out: the ids
+      // saved on this device, with every price and photo read live from the
+      // catalogue (the same way the guest cart is rendered).
+      final signedIn = await BuyerApi.instance.hasSession();
+      final rows = signedIn
+          ? await BuyerApi.instance.liveWishlistItems()
+          : <Map<String, dynamic>>[
+              for (final id in await BuyerGuestWishlist.items())
+                await _guestWishlistRow(id),
+            ];
+
+      const palette = [
+        Color(0xFF16A34A),
+        Color(0xFFEC4899),
+        Color(0xFFA855F7),
+        Color(0xFFF59E0B),
+        Color(0xFF2563EB),
+      ];
+      const icons = [
+        Icons.local_florist_outlined,
+        Icons.checkroom_outlined,
+        Icons.shopping_bag_outlined,
+        Icons.inventory_2_outlined,
+      ];
+
+      final items = <_WishlistItem>[];
+      for (var i = 0; i < rows.length; i++) {
+        final row = rows[i];
+        final id = _toIntOrNull(row['product_id']) ?? 0;
+        if (id <= 0) continue;
+
+        final price = _toDouble(row['price']);
+        final old = _toDoubleOrNull(row['old_price']);
+        final hasDrop = old != null && old > price;
+        final discount = hasDrop ? ((old - price) / old * 100).round() : 0;
+        final brand = (row['brand'] ?? '').toString().trim();
+        final stock = _toIntOrNull(row['stock']);
+        final available =
+            row['available'] != false && (stock == null || stock > 0);
+
+        items.add(_WishlistItem(
+          id: id,
+          // One shared URL builder for every buyer screen: absolute or
+          // relative, saved on an old host, or wrapped in an images list.
+          imageUrl: BuyerImages.forProduct(row),
+          name: (row['name'] ?? 'Product').toString(),
+          price: price,
+          oldPrice: hasDrop ? old : null,
+          color: palette[i % palette.length],
+          seller: brand.isEmpty ? 'NUVORA Store' : brand,
+          icon: icons[i % icons.length],
+          badge: discount > 0 ? '-$discount% OFF' : 'SAVED',
+          badgeStyle:
+              discount > 0 ? _BadgeStyle.sale : _BadgeStyle.light,
+          status: !available
+              ? 'Out of stock'
+              : (discount > 0 ? 'Price dropped' : 'Saved for later'),
+          statusStyle:
+              !available ? _StatusStyle.neutral : _StatusStyle.inStock,
+          inStock: available,
+          sold: _toIntOrNull(row['sold_count']) ?? _toIntOrNull(row['sold']) ?? 0,
+        ));
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _items = items;
+        _loading = false;
+      });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error.statusCode == 401
+            ? 'Please sign in to see your wishlist.'
+            : error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load your wishlist. Check your connection.';
+      });
+    }
   }
 
-  void _addAllToCart() {
-    final n = _items.where((e) => e.inStock).length;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$n in-stock items added to cart'),
-        backgroundColor: _WColors.forest,
-      ),
+  /// A wishlist card built from the live product, for a guest id.
+  Future<Map<String, dynamic>> _guestWishlistRow(int productId) async {
+    try {
+      final data = await BuyerApi.instance.productDetail(productId);
+      final product = data['product'] is Map
+          ? Map<String, dynamic>.from(data['product'] as Map)
+          : <String, dynamic>{};
+      final store = product['store'] is Map
+          ? Map<String, dynamic>.from(product['store'] as Map)
+          : <String, dynamic>{};
+      final images = product['images'];
+      final image = images is List && images.isNotEmpty && images.first is Map
+          ? (images.first as Map)['url']
+          : product['image'];
+
+      return {
+        'product_id': productId,
+        'name': (product['name'] ?? 'Product').toString(),
+        'brand': (store['name'] ?? product['brand'] ?? '').toString(),
+        'price': _toDouble(product['price']),
+        'old_price': _toDoubleOrNull(product['compare_at_price']),
+        'image': image,
+        'stock': _toIntOrNull(product['stock']) ?? 0,
+      };
+    } catch (_) {
+      // The product was removed or the store stopped selling it. Keep the
+      // card visible and removable, exactly like the web wishlist does.
+      return {
+        'product_id': productId,
+        'name': 'Product removed',
+        'price': 0,
+        'image': null,
+        'available': false,
+      };
+    }
+  }
+
+  Future<void> _remove(int index) async {
+    if (index < 0 || index >= _items.length) return;
+    final item = _items[index];
+
+    setState(() => _items.removeAt(index));
+
+    try {
+      // Deletes the same row the website's wishlist deletes (or the device
+      // copy for a guest) — never a toggle that could add it back.
+      await BuyerApi.instance.removeWishlistItem(item.id);
+      await BuyerNavCounts.refresh();
+    } catch (_) {
+      // The card is already gone from this list; the next load re-syncs it.
+    }
+
+    _snack('Removed from wishlist');
+  }
+
+  Future<void> _clearAll() async {
+    if (_items.isEmpty) return;
+
+    final removed = [..._items];
+    setState(() => _items.clear());
+
+    try {
+      if (await BuyerApi.instance.hasSession()) {
+        // The website clears the wishlist one row at a time; do the same so
+        // there is no separate endpoint and nothing drifts.
+        for (final item in removed) {
+          try {
+            await BuyerApi.instance.removeWishlistItem(item.id);
+          } catch (_) {
+            // One failed row does not stop the rest.
+          }
+        }
+      } else {
+        await BuyerGuestWishlist.clear();
+      }
+      await BuyerNavCounts.refresh();
+    } catch (_) {
+      // The local list is already empty; the next load re-syncs the truth.
+    }
+
+    _snack('Wishlist cleared');
+  }
+
+  Future<void> _addToCart(int index) async {
+    if (index < 0 || index >= _items.length) return;
+    final item = _items[index];
+
+    try {
+      final result = await BuyerApi.instance.addToCart(item.id);
+      await BuyerNavCounts.refresh();
+      if (!mounted) return;
+
+      // Success feedback is the shared modal — never shown on a failure.
+      await BuyerAddToCartModal.show(
+        context,
+        productName: item.name,
+        cartCount: (result['cart_count'] as num?)?.toInt(),
+        onViewCart: _openCart,
+      );
+    } on BuyerApiException catch (error) {
+      _snack(
+        error.statusCode == 401
+            ? 'Please sign in to use your cart.'
+            : error.message,
+        error: true,
+      );
+    } catch (_) {
+      _snack('Could not add this item to your cart.', error: true);
+    }
+  }
+
+  Future<void> _addAllToCart() async {
+    final inStock = _items.where((e) => e.inStock).toList();
+    var added = 0;
+    int? cartCount;
+
+    for (final item in inStock) {
+      try {
+        final result = await BuyerApi.instance.addToCart(item.id);
+        cartCount = (result['cart_count'] as num?)?.toInt() ?? cartCount;
+        added++;
+      } catch (_) {
+        // A single failed item does not stop the batch.
+      }
+    }
+
+    await BuyerNavCounts.refresh();
+    if (!mounted) return;
+
+    if (added == 0) {
+      _snack('None of these items could be added. Please try again.',
+          error: true);
+      return;
+    }
+
+    await BuyerAddToCartModal.show(
+      context,
+      productName: added == 1
+          ? inStock.first.name
+          : '$added in-stock items added to cart',
+      cartCount: cartCount,
+      onViewCart: _openCart,
     );
   }
 
@@ -229,90 +481,73 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
 
     return Scaffold(
       backgroundColor: _WColors.background,
-      appBar: _buildAppBar(),
-      body: _items.isEmpty
-          ? _buildEmptyState()
-          : _buildList(),
+      // No top bar on this screen by design: the Wishlist keeps only a
+      // plain title at the top of the content (with the item count).
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildPageHeader(),
+            Expanded(
+              child: _loading
+                  ? const Center(
+                      child: CircularProgressIndicator(color: _WColors.forest),
+                    )
+                  : _error != null
+                      ? _buildErrorState()
+                      : _items.isEmpty
+                          ? _buildEmptyState()
+                          : RefreshIndicator(
+                              color: _WColors.forest,
+                              onRefresh: _loadWishlist,
+                              child: _buildList(),
+                            ),
+            ),
+          ],
+        ),
+      ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (inStock.isNotEmpty)
             _buildBatchStrip(inStock.length, inStockTotal),
-          const BuyerNavBar(current: BuyerTab.wishlist),
+          if (widget.showNavBar)
+            const BuyerNavBar(current: BuyerTab.wishlist),
         ],
       ),
     );
   }
 
-  // ── Top app bar: menu · My Wishlist [n] · chat / bag ──────
-  PreferredSizeWidget _buildAppBar() {
-    return AppBar(
-      backgroundColor: _WColors.background,
-      surfaceTintColor: Colors.transparent,
-      elevation: 0,
-      scrolledUnderElevation: 2,
-      shadowColor: _WColors.shadow,
-      automaticallyImplyLeading: false,
-      centerTitle: true,
-      toolbarHeight: 60,
-      leading: IconButton(
-        onPressed: () {},
-        icon: const Icon(Icons.menu_rounded,
-            size: 22, color: _WColors.forestDeep),
-      ),
-      title: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('My Wishlist', style: _playfair(size: 18, letterSpacing: -0.2)),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: _WColors.sage,
-              borderRadius: BorderRadius.circular(99),
-            ),
-            child: Text(
-              '${_items.length}',
-              style: _jakarta(
-                size: 11,
-                weight: FontWeight.w700,
-                letterSpacing: 0.4,
-                color: _WColors.sageText,
+  // ── Plain page title: Wishlist [n] (no buttons) ───────────
+  Widget _buildPageHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Semantics(
+        header: true,
+        child: Row(
+          children: [
+            Text('Wishlist', style: _playfair(size: 20, letterSpacing: -0.2)),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: _WColors.sage,
+                borderRadius: BorderRadius.circular(99),
               ),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        IconButton(
-          onPressed: () {},
-          icon: const Icon(Icons.chat_bubble_outline_rounded,
-              size: 20, color: _WColors.forestDeep),
-        ),
-        IconButton(
-          onPressed: () {},
-          icon: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              const Icon(Icons.shopping_bag,
-                  size: 20, color: _WColors.forestDeep),
-              Positioned(
-                top: -1,
-                right: -2,
-                child: Container(
-                  width: 8,
-                  height: 8,
-                  decoration: const BoxDecoration(
-                    color: _WColors.secondary,
-                    shape: BoxShape.circle,
-                  ),
+              child: Text(
+                '${_items.length}',
+                style: _jakarta(
+                  size: 11,
+                  weight: FontWeight.w700,
+                  letterSpacing: 0.4,
+                  color: _WColors.sageText,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-        const SizedBox(width: 4),
-      ],
+      ),
     );
   }
 
@@ -506,6 +741,41 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
     );
   }
 
+  Widget _buildErrorState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.favorite_border_rounded,
+                size: 44, color: _WColors.outline),
+            const SizedBox(height: 12),
+            Text('Could not load your wishlist',
+                textAlign: TextAlign.center,
+                style: _playfair(size: 18)),
+            const SizedBox(height: 6),
+            Text(
+              _error ?? 'Please try again.',
+              textAlign: TextAlign.center,
+              style: _jakarta(
+                  size: 12, color: _WColors.outline, height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            TextButton(
+              onPressed: _loadWishlist,
+              child: Text('Try again',
+                  style: _jakarta(
+                      size: 12,
+                      weight: FontWeight.w700,
+                      color: _WColors.forest)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ── Reserved-items note ───────────────────────────────────
   // "Clear all" keeps its original behaviour, just restyled.
   Widget _buildReservedNote() {
@@ -533,7 +803,7 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
           ),
           const SizedBox(width: 8),
           GestureDetector(
-            onTap: () => setState(() => _items.clear()),
+            onTap: _clearAll,
             child: Text(
               'Clear all',
               style: _jakarta(
@@ -553,7 +823,7 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
     final item = _items[index];
 
     return Dismissible(
-      key: ValueKey(item.name),
+      key: ValueKey(item.id),
       direction: DismissDirection.endToStart,
       background: Container(
         alignment: Alignment.centerRight,
@@ -567,11 +837,10 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
       ),
       onDismissed: (_) => _remove(_items.indexOf(item)),
       child: GestureDetector(
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(
-              builder: (_) => const MockupProductDetailsScreen()),
-        ),
+        onTap: item.id > 0
+            ? () => openBuyerProduct(context, item.id,
+                from: BuyerTab.wishlist)
+            : null,
         child: Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
@@ -600,21 +869,27 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
                   child: Stack(
                     children: [
                       Positioned.fill(
-                        child: Container(
-                          color: _WColors.imageBg,
-                          padding: const EdgeInsets.all(8),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: item.color.withAlpha(36),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Icon(
-                              item.icon,
-                              size: 40,
-                              color: item.color.withAlpha(200),
-                            ),
-                          ),
-                        ),
+                        child: (item.imageUrl ?? '').isEmpty
+                            ? Container(
+                                color: _WColors.imageBg,
+                                padding: const EdgeInsets.all(8),
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: item.color.withAlpha(36),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Icon(
+                                    item.icon,
+                                    size: 40,
+                                    color: item.color.withAlpha(200),
+                                  ),
+                                ),
+                              )
+                            : BuyerProductImage(
+                                url: item.imageUrl,
+                                label: item.name,
+                                iconSize: 28,
+                              ),
                       ),
                       Positioned(
                         top: 6,
@@ -739,6 +1014,17 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
                               ],
                             ],
                           ),
+                          if (item.sold > 0) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              _soldShort(item.sold),
+                              style: _jakarta(
+                                size: 9,
+                                color: _WColors.outline,
+                                height: 1.1,
+                              ),
+                            ),
+                          ],
                           GestureDetector(
                             onTap: () => _addToCart(_items.indexOf(item)),
                             child: Container(
@@ -758,7 +1044,7 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(Icons.shopping_bag_outlined,
+                                  const Icon(Icons.shopping_cart_outlined,
                                       size: 15, color: Colors.white),
                                   const SizedBox(width: 4),
                                   Text(

@@ -9,9 +9,9 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../core/api/buyer_api.dart';
+import '../core/navigation/buyer_nav_bar.dart';
 import 'buyer_register_screen.dart';
 import '../dashboard/mockup_screens/forgot_password_screen.dart';
-import '../dashboard/mockup_screens/home_screen.dart';
 
 // ── Design tokens for this screen (from the redesign) ───────
 class _LColors {
@@ -68,7 +68,7 @@ class _MockupBuyerLoginScreenState extends State<MockupBuyerLoginScreen> {
       if (!mounted) return;
       setState(() => _loading = false);
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const MockupHomeScreen()),
+        MaterialPageRoute(builder: (_) => const BuyerTabShell()),
       );
     } on BuyerApiException catch (error) {
       if (!mounted) return;

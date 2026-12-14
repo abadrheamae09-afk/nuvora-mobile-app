@@ -1,43 +1,21 @@
 // ============================================================
 // address_select_screen.dart
-// Address selection during checkout.
-// (Botanical Boutique redesign)
+// The buyer's real saved delivery addresses.
+//
+// Reads the same `user_addresses` rows the website's profile and
+// checkout pages read (GET/POST/PUT/DELETE /api/buyer/addresses,
+// with the website's own BuyerController validation). Add, edit,
+// delete and "set as default" all go through those rules.
+//
+// When opened from checkout it is selectable: tapping a card marks
+// it and "Use Selected Address" returns that address to checkout.
 // ============================================================
 
 import 'package:flutter/material.dart';
+
+import '../../core/api/buyer_api.dart';
+import '../../core/navigation/buyer_nav_bar.dart';
 import 'add_edit_address_screen.dart';
-
-class _Address {
-  const _Address({
-    required this.label,
-    required this.name,
-    required this.phone,
-    required this.full,
-    this.isDefault = false,
-  });
-
-  final String label;
-  final String name;
-  final String phone;
-  final String full;
-  final bool isDefault;
-}
-
-const List<_Address> _addresses = [
-  _Address(
-    label: 'Home',
-    name: 'Juan Dela Cruz',
-    phone: '09171234567',
-    full: '123 Sample Street, Batasan Hills, Quezon City, Metro Manila 1126',
-    isDefault: true,
-  ),
-  _Address(
-    label: 'Office',
-    name: 'Juan Dela Cruz',
-    phone: '09281234567',
-    full: '4F Sample Building, Ayala Ave, Makati City, Metro Manila 1200',
-  ),
-];
 
 // ------------------------------------------------------------
 // Design tokens for this screen (Botanical Boutique design
@@ -62,6 +40,9 @@ class _T {
   static const secondary = Color(0xFF44664B);
   static const secondaryFixed = Color(0xFFC5ECCA);
   static const onSecondaryFixedVariant = Color(0xFF2C4E35);
+
+  // Status
+  static const error = Color(0xFFBA1A1A);
 
   // Shadows
   static const shadow = Color(0x0A173628); // 4%
@@ -113,23 +94,172 @@ class _T {
 }
 
 class MockupAddressSelectScreen extends StatefulWidget {
-  const MockupAddressSelectScreen({super.key});
+  const MockupAddressSelectScreen({super.key, this.selectable = false});
+
+  /// True from checkout: tapping a card selects it and the bottom button
+  /// returns that address. False from the profile: the screen manages the
+  /// saved list instead.
+  final bool selectable;
 
   @override
   State<MockupAddressSelectScreen> createState() =>
       _MockupAddressSelectScreenState();
 }
 
-class _MockupAddressSelectScreenState
-    extends State<MockupAddressSelectScreen> {
-  int _selected = 0;
+class _MockupAddressSelectScreenState extends State<MockupAddressSelectScreen> {
+  List<Map<String, dynamic>> _addresses = const [];
+  bool _loading = true;
+  String? _error;
+  int? _selectedId;
 
-  void _openAddEdit() {
-    Navigator.push(
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    try {
+      final addresses = await BuyerApi.instance.addresses();
+      if (!mounted) return;
+
+      final defaultId = addresses
+          .firstWhere(
+            (address) => address['is_default'] == true,
+            orElse: () => const <String, dynamic>{},
+          )['id']
+          ?.toString();
+
+      setState(() {
+        _addresses = addresses;
+        _loading = false;
+        final current = _selectedId;
+        final stillThere = current != null &&
+            addresses.any(
+                (address) => address['id']?.toString() == current.toString());
+        if (!stillThere) {
+          _selectedId = defaultId != null
+              ? int.tryParse(defaultId)
+              : (addresses.isEmpty ? null : (addresses.first['id'] as num?)?.toInt());
+        }
+      });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load your addresses. Check your connection.';
+      });
+    }
+  }
+
+  Map<String, dynamic>? get _selectedAddress {
+    for (final address in _addresses) {
+      if (address['id']?.toString() == _selectedId?.toString()) return address;
+    }
+    return _addresses.isEmpty ? null : _addresses.first;
+  }
+
+  String _line(Map<String, dynamic> address) => [
+        address['street'],
+        address['barangay'],
+        address['municipality'],
+        address['province'],
+        address['postal_code'],
+      ]
+          .map((value) => (value ?? '').toString().trim())
+          .where((value) => value.isNotEmpty)
+          .join(', ');
+
+  void _snack(String message, {bool error = false}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: error ? _T.error : _T.secondary,
+        ),
+      );
+  }
+
+  Future<void> _openAddEdit([Map<String, dynamic>? address]) async {
+    final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-          builder: (_) => const MockupAddEditAddressScreen()),
+        builder: (_) => MockupAddEditAddressScreen(address: address),
+      ),
     );
+    if (saved == true && mounted) await _load();
+  }
+
+  Future<void> _delete(Map<String, dynamic> address) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Delete this address?',
+            style: _T.headlineSm.copyWith(fontSize: 16)),
+        content: Text(
+          _line(address),
+          style: _T.bodyMd.copyWith(color: _T.onSurfaceVariant),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Keep'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete', style: TextStyle(color: _T.error)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await BuyerApi.instance.deleteAddress((address['id'] as num).toInt());
+      _snack('Address removed.');
+      await _load();
+    } on BuyerApiException catch (error) {
+      _snack(error.message, error: true);
+    } catch (_) {
+      _snack('Could not remove this address.', error: true);
+    }
+  }
+
+  Future<void> _makeDefault(Map<String, dynamic> address) async {
+    try {
+      await BuyerApi.instance.setDefaultAddress((address['id'] as num).toInt());
+      _snack('Default address updated.');
+      await _load();
+    } on BuyerApiException catch (error) {
+      _snack(error.message, error: true);
+    } catch (_) {
+      _snack('Could not set the default address.', error: true);
+    }
+  }
+
+  void _choose(Map<String, dynamic> address) {
+    if (widget.selectable) {
+      setState(() => _selectedId = (address['id'] as num?)?.toInt());
+      return;
+    }
+    _openAddEdit(address);
   }
 
   @override
@@ -137,33 +267,14 @@ class _MockupAddressSelectScreenState
     return Scaffold(
       backgroundColor: _T.background,
       appBar: _buildAppBar(context),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-        children: [
-          _buildAddNewCard(),
-          const SizedBox(height: 20),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'SAVED ADDRESSES (${_addresses.length})',
-                style: _T.labelSm.copyWith(
-                    color: _T.onSurfaceVariant,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.9),
-              ),
-              Text('Tap card to select',
-                  style: _T.bodySm.copyWith(color: _T.outline)),
-            ],
-          ),
-          const SizedBox(height: 12),
-          for (int i = 0; i < _addresses.length; i++) ...[
-            if (i > 0) const SizedBox(height: 12),
-            _buildAddressTile(i),
-          ],
-        ],
+      body: RefreshIndicator(
+        color: _T.primaryContainer,
+        onRefresh: _load,
+        child: _buildBody(),
       ),
-      bottomNavigationBar: _buildBottomBar(),
+      bottomNavigationBar: widget.selectable
+          ? _buildBottomBar()
+          : const BuyerNavBar(current: BuyerTab.account),
     );
   }
 
@@ -187,9 +298,9 @@ class _MockupAddressSelectScreenState
       title: const Text('Delivery Addresses', style: _T.headlineSm),
       actions: [
         IconButton(
-          tooltip: 'Delivery help',
-          icon: const Icon(Icons.help_outline, color: _T.primary),
-          onPressed: () {}, // design-only for now
+          tooltip: 'Add address',
+          icon: const Icon(Icons.add, color: _T.primary),
+          onPressed: () => _openAddEdit(),
         ),
       ],
       bottom: PreferredSize(
@@ -212,8 +323,7 @@ class _MockupAddressSelectScreenState
               Text('NUVORA Delivery Network',
                   style: _T.labelMd.copyWith(color: _T.primary)),
               const SizedBox(width: 6),
-              Text('•',
-                  style: _T.bodySm.copyWith(color: _T.outline)),
+              Text('•', style: _T.bodySm.copyWith(color: _T.outline)),
               const SizedBox(width: 6),
               Text('Philippines', style: _T.bodySm),
               const Spacer(),
@@ -234,9 +344,105 @@ class _MockupAddressSelectScreenState
     );
   }
 
+  Widget _buildBody() {
+    if (_loading) {
+      return const Center(
+        child: CircularProgressIndicator(color: _T.primaryContainer),
+      );
+    }
+
+    if (_error != null) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          const SizedBox(height: 40),
+          const Icon(Icons.cloud_off_rounded, size: 40, color: _T.secondary),
+          const SizedBox(height: 12),
+          Text('Addresses could not load',
+              textAlign: TextAlign.center, style: _T.headlineSm),
+          const SizedBox(height: 6),
+          Text(_error!,
+              textAlign: TextAlign.center,
+              style: _T.bodyMd.copyWith(color: _T.onSurfaceVariant)),
+          const SizedBox(height: 14),
+          Center(
+            child: OutlinedButton(
+              onPressed: _load,
+              child: const Text('Try again'),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      children: [
+        _buildAddNewCard(),
+        const SizedBox(height: 20),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'SAVED ADDRESSES (${_addresses.length})',
+              style: _T.labelSm.copyWith(
+                  color: _T.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.9),
+            ),
+            if (widget.selectable)
+              Text('Tap card to select',
+                  style: _T.bodySm.copyWith(color: _T.outline)),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (_addresses.isEmpty)
+          _buildEmptyState()
+        else
+          for (int i = 0; i < _addresses.length; i++) ...[
+            if (i > 0) const SizedBox(height: 12),
+            _buildAddressTile(_addresses[i]),
+          ],
+      ],
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: _T.surfaceLowest,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _T.outlineVariant.withOpacity(0.5)),
+      ),
+      child: Column(
+        children: [
+          const Icon(Icons.location_off_outlined,
+              size: 34, color: _T.secondary),
+          const SizedBox(height: 10),
+          Text('No saved addresses yet',
+              style: _T.headlineSm.copyWith(fontSize: 16)),
+          const SizedBox(height: 4),
+          const Text(
+            'Add the address where you want your NUVORA orders delivered.',
+            textAlign: TextAlign.center,
+            style: _T.bodySm,
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: () => _openAddEdit(),
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('Add address'),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ----------------------------------------------------------
   // "Add a new delivery address" dashed card
-  // (same navigation the app-bar "+" used to trigger)
   // ----------------------------------------------------------
   Widget _buildAddNewCard() {
     return Material(
@@ -244,7 +450,7 @@ class _MockupAddressSelectScreenState
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: _openAddEdit,
+        onTap: () => _openAddEdit(),
         child: CustomPaint(
           foregroundPainter: _DashedBorderPainter(
             color: _T.outlineVariant.withOpacity(0.7),
@@ -277,8 +483,7 @@ class _MockupAddressSelectScreenState
                     ],
                   ),
                 ),
-                const Icon(Icons.chevron_right,
-                    size: 20, color: _T.outline),
+                const Icon(Icons.chevron_right, size: 20, color: _T.outline),
               ],
             ),
           ),
@@ -290,12 +495,13 @@ class _MockupAddressSelectScreenState
   // ----------------------------------------------------------
   // Address card
   // ----------------------------------------------------------
-  Widget _buildAddressTile(int index) {
-    final addr = _addresses[index];
-    final selected = _selected == index;
+  Widget _buildAddressTile(Map<String, dynamic> address) {
+    final id = (address['id'] as num?)?.toInt();
+    final selected = widget.selectable && _selectedId == id;
+    final isDefault = address['is_default'] == true;
 
     return GestureDetector(
-      onTap: () => setState(() => _selected = index),
+      onTap: () => _choose(address),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.all(16),
@@ -320,51 +526,50 @@ class _MockupAddressSelectScreenState
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Radio
-            Container(
-              width: 20,
-              height: 20,
-              margin: const EdgeInsets.only(top: 2),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: selected ? _T.primaryContainer : Colors.transparent,
-                border: Border.all(
-                  color: selected ? _T.primaryContainer : _T.outlineVariant,
-                  width: 2,
+            if (widget.selectable) ...[
+              Container(
+                width: 20,
+                height: 20,
+                margin: const EdgeInsets.only(top: 2),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: selected ? _T.primaryContainer : Colors.transparent,
+                  border: Border.all(
+                    color:
+                        selected ? _T.primaryContainer : _T.outlineVariant,
+                    width: 2,
+                  ),
                 ),
-              ),
-              child: selected
-                  ? Center(
-                      child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: const BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: _T.surfaceLowest,
+                child: selected
+                    ? Center(
+                        child: Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _T.surfaceLowest,
+                          ),
                         ),
-                      ),
-                    )
-                  : null,
-            ),
-            const SizedBox(width: 12),
+                      )
+                    : null,
+              ),
+              const SizedBox(width: 12),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Chips
                   Wrap(
                     spacing: 6,
                     runSpacing: 4,
                     children: [
                       _chip(
-                        addr.label,
-                        bg: selected
-                            ? _T.primaryContainer
-                            : _T.surfaceLow,
+                        (address['label'] ?? 'Home').toString(),
+                        bg: selected ? _T.primaryContainer : _T.surfaceLow,
                         fg: selected ? Colors.white : _T.onSurfaceVariant,
                         horizontal: 10,
                       ),
-                      if (addr.isDefault)
+                      if (isDefault)
                         _chip(
                           'Default',
                           bg: _T.secondaryFixed,
@@ -373,10 +578,9 @@ class _MockupAddressSelectScreenState
                     ],
                   ),
                   const SizedBox(height: 10),
-                  // Name | phone
                   Text.rich(
                     TextSpan(
-                      text: addr.name,
+                      text: (address['full_name'] ?? '').toString(),
                       style: _T.labelLg.copyWith(color: _T.primary),
                       children: [
                         TextSpan(
@@ -386,7 +590,7 @@ class _MockupAddressSelectScreenState
                               fontWeight: FontWeight.w400),
                         ),
                         TextSpan(
-                          text: addr.phone,
+                          text: (address['mobile'] ?? '').toString(),
                           style: _T.bodyMd.copyWith(
                               color: _T.onSurfaceVariant,
                               fontWeight: FontWeight.w400),
@@ -395,27 +599,50 @@ class _MockupAddressSelectScreenState
                     ),
                   ),
                   const SizedBox(height: 6),
-                  Text(
-                    addr.full,
-                    style: _T.bodyMd.copyWith(height: 1.35),
-                  ),
+                  Text(_line(address),
+                      style: _T.bodyMd.copyWith(height: 1.35)),
                 ],
               ),
             ),
-            // Edit (same navigation as before)
-            SizedBox(
-              width: 32,
-              height: 32,
-              child: IconButton(
-                padding: EdgeInsets.zero,
-                tooltip: 'Edit address',
-                icon: Icon(
-                  Icons.edit_outlined,
-                  size: 18,
-                  color: selected ? _T.primary : _T.outline,
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    tooltip: 'Edit address',
+                    icon: Icon(
+                      Icons.edit_outlined,
+                      size: 18,
+                      color: selected ? _T.primary : _T.outline,
+                    ),
+                    onPressed: () => _openAddEdit(address),
+                  ),
                 ),
-                onPressed: _openAddEdit,
-              ),
+                PopupMenuButton<String>(
+                  tooltip: 'Address options',
+                  padding: EdgeInsets.zero,
+                  icon:
+                      const Icon(Icons.more_vert, size: 18, color: _T.outline),
+                  onSelected: (value) {
+                    if (value == 'default') _makeDefault(address);
+                    if (value == 'delete') _delete(address);
+                  },
+                  itemBuilder: (_) => [
+                    if (!isDefault)
+                      const PopupMenuItem(
+                        value: 'default',
+                        child: Text('Set as default'),
+                      ),
+                    const PopupMenuItem(
+                      value: 'delete',
+                      child: Text('Delete address'),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ],
         ),
@@ -436,9 +663,11 @@ class _MockupAddressSelectScreenState
   }
 
   // ----------------------------------------------------------
-  // Bottom action dock
+  // Bottom action dock (checkout selection only)
   // ----------------------------------------------------------
   Widget _buildBottomBar() {
+    final address = _selectedAddress;
+
     return Container(
       decoration: const BoxDecoration(
         color: Color(0xF2FCF9F8), // surface @ 95%
@@ -460,11 +689,14 @@ class _MockupAddressSelectScreenState
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed: () =>
-                      Navigator.pop(context, _addresses[_selected]),
+                  onPressed:
+                      address == null ? null : () => Navigator.pop(context, address),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _T.primaryContainer,
+                    disabledBackgroundColor:
+                        _T.primaryContainer.withOpacity(0.5),
                     foregroundColor: Colors.white,
+                    disabledForegroundColor: Colors.white,
                     elevation: 3,
                     shadowColor: const Color(0x66173628),
                     padding: const EdgeInsets.symmetric(
@@ -475,8 +707,7 @@ class _MockupAddressSelectScreenState
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Text('Use Selected Address',
-                          style:
-                              _T.labelLg.copyWith(color: Colors.white)),
+                          style: _T.labelLg.copyWith(color: Colors.white)),
                       const SizedBox(width: 8),
                       const Icon(Icons.arrow_forward, size: 18),
                     ],

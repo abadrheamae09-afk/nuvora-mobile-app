@@ -22,13 +22,11 @@ import '../../../auth/buyer_register_screen.dart';
 import 'forgot_password_screen.dart';
 import '../../../auth/otp_verification_screen.dart';
 import 'home_screen.dart';
-import 'category_list_screen.dart';
 import 'product_list_screen.dart';
 import 'search_results_screen.dart';
 import 'product_details_screen.dart';
 import 'seller_store_screen.dart';
 import 'wishlist_screen.dart';
-import 'cart_screen.dart';
 import 'checkout_screen.dart';
 import 'address_select_screen.dart';
 import 'add_edit_address_screen.dart';
@@ -96,10 +94,6 @@ final List<_Section> _catalogue = [
         builder: (_) => const MockupHomeScreen(),
       ),
       _Item(
-        label: 'Category List',
-        builder: (_) => const MockupCategoryListScreen(),
-      ),
-      _Item(
         label: 'Product List',
         builder: (_) => const MockupProductListScreen(
           title: 'Electronics',
@@ -120,15 +114,11 @@ final List<_Section> _catalogue = [
     ],
   ),
   _Section(
-    title: '❤️ Wishlist & Cart',
+    title: '❤️ Wishlist',
     items: [
       _Item(
         label: 'Wishlist',
         builder: (_) => const MockupWishlistScreen(),
-      ),
-      _Item(
-        label: 'Cart',
-        builder: (_) => const MockupCartScreen(),
       ),
     ],
   ),
@@ -157,7 +147,7 @@ final List<_Section> _catalogue = [
     title: '📦 Orders',
     items: [
       _Item(
-        label: 'My Orders (To Pay)',
+        label: 'My Orders',
         builder: (_) =>
             const MockupMyOrdersScreen(initialTab: 0),
       ),
@@ -174,7 +164,8 @@ final List<_Section> _catalogue = [
       _Item(
         label: 'Order Details',
         builder: (_) => const MockupOrderDetailsScreen(
-          orderId: '20261102-015',
+          orderId: 1,
+          orderNumber: '20261102-015',
         ),
       ),
       _Item(

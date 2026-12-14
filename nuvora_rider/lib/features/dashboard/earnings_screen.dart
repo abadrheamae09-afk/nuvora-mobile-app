@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/api/rider_api.dart';
 import '../../core/data/rider_session.dart';
 import '../../core/data/rider_work.dart';
 
@@ -36,6 +37,60 @@ class _EarningsScreenState extends State<EarningsScreen> {
   final _store = RiderWorkStore.instance;
 
   String _money(double value) => '₱${value.toStringAsFixed(2)}';
+
+  /// Confirms the hand-over, then declares it to the Station Hub.
+  Future<void> _remit(RiderWorkStore store) async {
+    final amount = store.cashOnHand;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text('Hand over this cash?'),
+        content: Text(
+          'Declare ${_money(amount)} COD cash as handed to your Station Hub. '
+          'The hub still has to count and confirm it before the hand-in is '
+          'cleared.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: _Palette.secondary,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Remit now'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      final message = await store.remitCash();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    } on RiderApiException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Could not reach your Station Hub. Please try again.'),
+          ),
+        );
+    }
+  }
 
   @override
   void initState() {
@@ -371,6 +426,93 @@ class _EarningsScreenState extends State<EarningsScreen> {
               color: _Palette.outline,
               fontSize: 12.5,
               height: 1.45,
+            ),
+          ),
+          if (store.pendingRemittance case final pending?) ...[
+            const SizedBox(height: 14),
+            _buildPendingHandIn(pending),
+          ] else if (!hasError && !clear) ...[
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: FilledButton.icon(
+                onPressed: store.isRemitting ? null : () => _remit(store),
+                icon: store.isRemitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.account_balance_wallet_outlined, size: 18),
+                label: Text(
+                  store.isRemitting ? 'Declaring…' : 'Remit now',
+                ),
+                style: FilledButton.styleFrom(
+                  backgroundColor: _Palette.secondary,
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor: _Palette.surface,
+                  disabledForegroundColor: _Palette.outline,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPendingHandIn(PendingRemittance pending) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _Palette.warnBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _Palette.warnBorder),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.hourglass_top_rounded,
+            size: 20,
+            color: _Palette.warnInk,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${_money(pending.amount)} hand-in declared',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: _Palette.warnInk,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${pending.reference} · waiting for your Station Hub to '
+                  'confirm the cash${pending.submittedAt.isEmpty ? '' : ' · ${pending.submittedAt}'}.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    height: 1.4,
+                    color: Color(0xFF4B5A50),
+                  ),
+                ),
+              ],
             ),
           ),
         ],

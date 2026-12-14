@@ -6,6 +6,9 @@
 
 import 'package:flutter/material.dart';
 
+import '../../core/api/buyer_api.dart';
+import '../../core/navigation/buyer_nav_bar.dart';
+
 // ------------------------------------------------------------
 // Design tokens for this screen (Botanical Boutique design
 // system). Private so nothing else in the app is affected.
@@ -99,9 +102,12 @@ class _T {
 }
 
 class MockupAddEditAddressScreen extends StatefulWidget {
-  const MockupAddEditAddressScreen({super.key, this.isEdit = false});
+  const MockupAddEditAddressScreen({super.key, this.address});
 
-  final bool isEdit;
+  /// The saved address being edited; null when adding a new one.
+  final Map<String, dynamic>? address;
+
+  bool get isEdit => address != null;
 
   @override
   State<MockupAddEditAddressScreen> createState() =>
@@ -112,17 +118,36 @@ class _MockupAddEditAddressScreenState
     extends State<MockupAddEditAddressScreen> {
   final _formKey = GlobalKey<FormState>();
 
-  final _nameCtrl = TextEditingController(text: 'Juan Dela Cruz');
-  final _phoneCtrl = TextEditingController(text: '09171234567');
-  final _provinceCtrl = TextEditingController(text: 'Metro Manila');
-  final _municipalityCtrl = TextEditingController(text: 'Quezon City');
-  final _barangayCtrl = TextEditingController(text: 'Batasan Hills');
-  final _streetCtrl = TextEditingController(text: '123 Sample Street');
-  final _postalCtrl = TextEditingController(text: '1126');
+  final _nameCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _provinceCtrl = TextEditingController();
+  final _municipalityCtrl = TextEditingController();
+  final _barangayCtrl = TextEditingController();
+  final _streetCtrl = TextEditingController();
+  final _postalCtrl = TextEditingController();
   final _labelCtrl = TextEditingController(text: 'Home');
 
   bool _isDefault = true;
   bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+
+    // Edit mode shows the buyer's saved row, never a sample address.
+    final address = widget.address;
+    if (address == null) return;
+
+    _nameCtrl.text = (address['full_name'] ?? '').toString();
+    _phoneCtrl.text = (address['mobile'] ?? '').toString();
+    _provinceCtrl.text = (address['province'] ?? '').toString();
+    _municipalityCtrl.text = (address['municipality'] ?? '').toString();
+    _barangayCtrl.text = (address['barangay'] ?? '').toString();
+    _streetCtrl.text = (address['street'] ?? '').toString();
+    _postalCtrl.text = (address['postal_code'] ?? '').toString();
+    _labelCtrl.text = (address['label'] ?? 'Home').toString();
+    _isDefault = address['is_default'] == true;
+  }
 
   @override
   void dispose() {
@@ -135,24 +160,81 @@ class _MockupAddEditAddressScreenState
     super.dispose();
   }
 
-  void _save() {
+  /// Saves through the website's own address rules: the same PH mobile
+  /// format, the same 10-address limit and the same default-address handling.
+  Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+
     setState(() => _loading = true);
-    Future.delayed(const Duration(milliseconds: 800), () {
+
+    final payload = <String, dynamic>{
+      'full_name': _nameCtrl.text.trim(),
+      'mobile': _phoneCtrl.text.trim(),
+      'street': _streetCtrl.text.trim(),
+      'barangay': _barangayCtrl.text.trim(),
+      'municipality': _municipalityCtrl.text.trim(),
+      'province': _provinceCtrl.text.trim(),
+      'postal_code': _postalCtrl.text.trim(),
+      'label': _labelCtrl.text.trim().isEmpty ? 'Home' : _labelCtrl.text.trim(),
+      'is_default': _isDefault,
+    };
+
+    try {
+      final id = (widget.address?['id'] as num?)?.toInt();
+      if (id != null) {
+        await BuyerApi.instance.updateAddress(id, payload);
+      } else {
+        await BuyerApi.instance.createAddress(payload);
+      }
+
       if (!mounted) return;
-      setState(() => _loading = false);
-      Navigator.pop(context);
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.pop(context, true);
+      messenger.showSnackBar(
         SnackBar(
           content: Text(
               widget.isEdit ? 'Address updated.' : 'Address saved.'),
           backgroundColor: _T.secondary,
         ),
       );
-    });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message), backgroundColor: _T.error),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not save this address. Check your connection.'),
+          backgroundColor: _T.error,
+        ),
+      );
+    }
   }
 
-  String? _required(String? v) => (v == null || v.isEmpty) ? 'Required' : null;
+  String? _required(String? v) =>
+      (v == null || v.trim().isEmpty) ? 'Required' : null;
+
+  String? _phone(String? value) {
+    final phone = (value ?? '').trim();
+    if (phone.isEmpty) return 'Required';
+    if (!RegExp(r'^(\+?63|0)9\d{9}$').hasMatch(phone)) {
+      return 'Enter a valid PH number (09XX XXX XXXX).';
+    }
+    return null;
+  }
+
+  String? _postal(String? value) {
+    final postal = (value ?? '').trim();
+    if (postal.isEmpty) return 'Required';
+    if (!RegExp(r'^\d{4,6}$').hasMatch(postal)) {
+      return 'Enter a 4-6 digit postal code.';
+    }
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -176,7 +258,13 @@ class _MockupAddEditAddressScreenState
           ],
         ),
       ),
-      bottomNavigationBar: _buildBottomBar(),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildBottomBar(),
+          const BuyerNavBar(current: BuyerTab.account),
+        ],
+      ),
     );
   }
 
@@ -284,6 +372,7 @@ class _MockupAddEditAddressScreenState
     IconData? icon,
     TextInputType? keyboardType,
     int maxLines = 1,
+    String? Function(String?)? validator,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -297,7 +386,7 @@ class _MockupAddEditAddressScreenState
           controller: controller,
           keyboardType: keyboardType,
           maxLines: maxLines,
-          validator: _required,
+          validator: validator ?? _required,
           style: _T.bodyMd,
           cursorColor: _T.primaryContainer,
           decoration: InputDecoration(
@@ -342,6 +431,7 @@ class _MockupAddEditAddressScreenState
             controller: _phoneCtrl,
             icon: Icons.phone_outlined,
             keyboardType: TextInputType.phone,
+            validator: _phone,
           ),
         ],
       ),
@@ -443,6 +533,7 @@ class _MockupAddEditAddressScreenState
             controller: _postalCtrl,
             icon: Icons.markunread_mailbox_outlined,
             keyboardType: TextInputType.number,
+            validator: _postal,
           ),
           const SizedBox(height: 16),
 
@@ -462,7 +553,7 @@ class _MockupAddEditAddressScreenState
   Widget _buildLabelCard() {
     const options = <(String, IconData, IconData)>[
       ('Home', Icons.cottage_outlined, Icons.cottage),
-      ('Office', Icons.apartment_outlined, Icons.apartment),
+      ('Work', Icons.apartment_outlined, Icons.apartment),
       ('Other', Icons.place_outlined, Icons.place),
     ];
 

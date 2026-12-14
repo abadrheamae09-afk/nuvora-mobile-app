@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import '../../core/data/rider_session.dart';
 import '../../core/data/rider_work.dart';
 import '../../theme/app_colors.dart';
-import '../scanner/parcel_scanner_screen.dart';
 import 'delivery_detail_screen.dart';
 
 const double _radius = 16;
@@ -16,13 +15,11 @@ class _Palette {
   static const forest = Color(0xFF143224);
   static const forestDeep = Color(0xFF001D10);
   static const secondary = Color(0xFF006C49);
-  static const secondaryBright = Color(0xFF00895C);
   static const mint = Color(0xFF6FFBBE);
   static const mintSoft = Color(0xFFADCEBA);
   static const background = Color(0xFFF3FCF5);
   static const ink = Color(0xFF151D19);
   static const inkVariant = Color(0xFF424844);
-  static const outline = Color(0xFF727973);
   static const border = Color(0xFFDCE5DE);
   static const divider = Color(0xFFE7F0E9);
   static const chipFill = Color(0xFFEDF6EF);
@@ -103,25 +100,6 @@ class _HomeScreenState extends State<HomeScreen>
   // Actions & routing: unchanged from the original screen.
   // ---------------------------------------------------------------------------
 
-  Future<void> _openScanner() async {
-    HapticFeedback.selectionClick();
-    final code = await Navigator.push<String>(
-      context,
-      MaterialPageRoute(builder: (_) => const ParcelScannerScreen()),
-    );
-    if (!mounted || code == null) return;
-
-    final parcel = _store.find(code);
-    if (parcel == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('No parcel assigned to you matches "$code".')),
-      );
-      widget.onOpenParcels?.call();
-      return;
-    }
-    await _openParcel(parcel);
-  }
-
   Future<void> _openParcel(RiderParcel parcel) async {
     await Navigator.push(
       context,
@@ -154,33 +132,28 @@ class _HomeScreenState extends State<HomeScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _buildHeaderPanel(),
-                    // The content slides 14px up so the scan button overlaps
-                    // the bottom edge of the header.
-                    Transform.translate(
-                      offset: const Offset(0, -14),
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          16,
-                          0,
-                          16,
-                          14 + MediaQuery.of(context).padding.bottom,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (_store.error != null) ...[
-                              _buildSyncBanner(),
-                              const SizedBox(height: 20),
-                            ],
-                            _buildScanButton(),
-                            const SizedBox(height: 22),
-                            _buildSectionTitle('Parcel overview'),
-                            const SizedBox(height: 10),
-                            _buildStats(),
-                            const SizedBox(height: 22),
-                            _buildActiveDelivery(active),
+                    // Content sits below the header with breathing room,
+                    // so "Parcel overview" no longer overlaps the top bar.
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        24, // space below the header / top bar
+                        16,
+                        14 + MediaQuery.of(context).padding.bottom,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_store.error != null) ...[
+                            _buildSyncBanner(),
+                            const SizedBox(height: 20),
                           ],
-                        ),
+                          _buildSectionTitle('Parcel overview'),
+                          const SizedBox(height: 10),
+                          _buildStats(),
+                          const SizedBox(height: 22),
+                          _buildActiveDelivery(active),
+                        ],
                       ),
                     ),
                   ],
@@ -658,99 +631,6 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  // ── Main action ───────────────────────────────────────────────────────────
-  Widget _buildScanButton() {
-    const radius = BorderRadius.all(Radius.circular(_radius));
-
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        gradient: const LinearGradient(
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-          colors: [_Palette.secondary, _Palette.secondaryBright],
-        ),
-        border: Border.all(color: _Palette.mint.withAlpha(77)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x47006C49),
-            blurRadius: 24,
-            offset: Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: radius,
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: _openScanner,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withAlpha(38),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white.withAlpha(64)),
-                  ),
-                  child: const Icon(
-                    Icons.qr_code_scanner_rounded,
-                    color: Colors.white,
-                    size: 28,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Scan a parcel',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          height: 1.2,
-                        ),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        'Pick up, move and deliver by scanning',
-                        style: TextStyle(
-                          color: Color(0xD9FFFFFF),
-                          fontSize: 12,
-                          height: 1.3,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.white.withAlpha(51),
-                  ),
-                  child: const Icon(
-                    Icons.arrow_forward_rounded,
-                    color: Colors.white,
-                    size: 20,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   // ── Parcel stats: one card, four cells, thin dividers ─────────────────────
   Widget _buildStats() {
     final assigned = _store.parcels.length;
@@ -843,7 +723,7 @@ class _HomeScreenState extends State<HomeScreen>
           _card(
             onTap: widget.onOpenParcels,
             child: const Text(
-              'No active assignments yet. Scan a parcel to start.',
+              'No active assignments yet. New parcels from your Station Hub will show up on My Deliveries.',
               style: TextStyle(color: _Palette.inkVariant, fontSize: 14),
             ),
           )
@@ -874,9 +754,7 @@ class _HomeScreenState extends State<HomeScreen>
                       decoration: BoxDecoration(
                         color: _Palette.chipFill,
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: _Palette.mint.withAlpha(102),
-                        ),
+                        border: Border.all(color: _Palette.mint.withAlpha(102)),
                       ),
                       child: Text(
                         riderStageBadge(parcel.stage),

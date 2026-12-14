@@ -1,15 +1,21 @@
 // ============================================================
 // checkout_screen.dart
-// Checkout: delivery address, items per seller, shipping fee
-// by location, payment method selection, and place order CTA.
-// Design: "Botanical Boutique" (Playfair Display + Plus Jakarta Sans,
-// forest-green / sage / amber palette).
-// Routing and logic are unchanged — only the visuals were updated.
+// Checkout for the lines the buyer selected in the cart. The items,
+// prices and quantities are the backend cart's (passed in by the cart
+// screen); the shipping fee and voucher discount use the same values
+// the website's checkout page uses.
+//
+// Placing the order uses the website's POST /orders with the saved
+// delivery address and the logistics partner the buyer picked.
 // ============================================================
 
 import 'package:flutter/material.dart';
+
+import '../../core/navigation/buyer_nav_bar.dart';
+import '../../core/api/buyer_api.dart';
+import '../../core/widgets/buyer_product_image.dart';
+import 'add_edit_address_screen.dart';
 import 'address_select_screen.dart';
-import 'order_confirmation_screen.dart';
 
 // ── Design tokens (from the redesign) ───────────────────────
 class _N {
@@ -69,55 +75,6 @@ TextStyle _sans({
       letterSpacing: letterSpacing,
     );
 
-// ── Dummy order lines ────────────────────────────────────────
-
-class _OrderLine {
-  const _OrderLine({
-    required this.name,
-    required this.price,
-    required this.qty,
-    required this.color,
-    required this.seller,
-    this.shippingFee = 99.0,
-  });
-
-  final String name;
-  final double price;
-  final int qty;
-  final Color color;
-  final String seller;
-  final double shippingFee;
-
-  double get subtotal => price * qty;
-}
-
-const List<_OrderLine> _lines = [
-  _OrderLine(
-    name: 'Wireless Earbuds Pro',
-    price: 1299,
-    qty: 1,
-    color: Color(0xFF2563EB),
-    seller: 'TechZone PH',
-    shippingFee: 99,
-  ),
-  _OrderLine(
-    name: 'USB-C Hub 7-in-1',
-    price: 899,
-    qty: 2,
-    color: Color(0xFF475569),
-    seller: 'TechZone PH',
-    shippingFee: 0, // same seller, already counted once
-  ),
-  _OrderLine(
-    name: 'Casual Linen Shirt',
-    price: 499,
-    qty: 1,
-    color: Color(0xFF16A34A),
-    seller: 'Fashion Hub',
-    shippingFee: 75,
-  ),
-];
-
 const List<Map<String, dynamic>> _paymentMethods = [
   {
     'id': 'cod',
@@ -132,21 +89,26 @@ const List<Map<String, dynamic>> _paymentMethods = [
     'icon': Icons.account_balance_wallet_outlined,
   },
   {
-    'id': 'card',
-    'label': 'Debit / Credit Card',
-    'sub': 'Visa, Mastercard',
-    'icon': Icons.credit_card_outlined,
-  },
-  {
-    'id': 'bank',
-    'label': 'Online Banking',
-    'sub': 'Pay through your bank',
-    'icon': Icons.account_balance_outlined,
+    'id': 'maya',
+    'label': 'Maya',
+    'sub': 'Pay with your Maya wallet',
+    'icon': Icons.account_balance_wallet_outlined,
   },
 ];
 
 class MockupCheckoutScreen extends StatefulWidget {
-  const MockupCheckoutScreen({super.key});
+  const MockupCheckoutScreen({
+    super.key,
+    this.items = const [],
+    this.voucherCode,
+    this.voucherDiscount = 0,
+  });
+
+  /// The selected cart lines, in the backend cart's own shape.
+  final List<Map<String, dynamic>> items;
+
+  final String? voucherCode;
+  final double voucherDiscount;
 
   @override
   State<MockupCheckoutScreen> createState() => _MockupCheckoutScreenState();
@@ -154,44 +116,331 @@ class MockupCheckoutScreen extends StatefulWidget {
 
 class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
   String _paymentId = 'cod';
-  bool _loading = false;
+  bool _busy = false;
 
-  String _address =
-      '123 Sample Street, Batasan Hills,\nQuezon City, Metro Manila 1126';
+  bool _loading = true;
+  String? _error;
+  List<Map<String, dynamic>> _addresses = const [];
+  List<Map<String, dynamic>> _shippingOptions = const [];
+  int? _addressId;
+  String? _logisticId;
 
-  double get _itemsTotal =>
-      _lines.fold(0, (s, l) => s + l.subtotal);
+  @override
+  void initState() {
+    super.initState();
+    _loadCheckout();
+  }
 
-  double get _shippingTotal =>
-      _lines.fold(0, (s, l) => s + l.shippingFee);
+  /// The website's checkout data: saved addresses and the server's own
+  /// merchandise total (never a number guessed on the device).
+  Future<void> _loadCheckout() async {
+    try {
+      final data = await BuyerApi.instance.checkout();
+      if (!mounted) return;
 
-  double get _grandTotal => _itemsTotal + _shippingTotal;
+      final rows = data['addresses'];
+      final addresses = [
+        for (final row in (rows is List ? rows : const []))
+          if (row is Map) Map<String, dynamic>.from(row),
+      ];
 
-  // Group lines by seller
-  Map<String, List<_OrderLine>> get _bySeller {
-    final map = <String, List<_OrderLine>>{};
-    for (final l in _lines) {
-      map.putIfAbsent(l.seller, () => []).add(l);
+      final shippingRows = data['shipping_options'];
+      final options = [
+        for (final row in (shippingRows is List ? shippingRows : const []))
+          if (row is Map) Map<String, dynamic>.from(row),
+      ];
+
+      setState(() {
+        _addresses = addresses;
+        _shippingOptions = options;
+
+        // Keep the buyer's own choice when it still exists; otherwise fall
+        // back to the server's default address.
+        final currentId = _addressId;
+        final stillThere = addresses.any(
+            (address) => (address['id'] as num?)?.toInt() == currentId);
+        _addressId = stillThere
+            ? currentId
+            : (data['default_address_id'] as num?)?.toInt() ??
+                (addresses.isEmpty
+                    ? null
+                    : (addresses.first['id'] as num?)?.toInt());
+
+        // The logistics partners come from the backend, not from this screen.
+        if (options.isNotEmpty &&
+            !options.any((option) => option['id']?.toString() == _logisticId)) {
+          _logisticId = options.first['id']?.toString();
+        } else if (options.isEmpty) {
+          _logisticId = null;
+        }
+
+        _loading = false;
+        _error = null;
+      });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load your checkout. Check your connection.';
+      });
+    }
+  }
+
+  Map<String, dynamic>? get _selectedAddress {
+    for (final address in _addresses) {
+      if ((address['id'] as num?)?.toInt() == _addressId) return address;
+    }
+    return _addresses.isEmpty ? null : _addresses.first;
+  }
+
+  String _addressLine(Map<String, dynamic> address) => [
+        address['street'],
+        address['barangay'],
+        address['municipality'],
+        address['province'],
+        address['postal_code'],
+      ]
+          .map((value) => (value ?? '').toString().trim())
+          .where((value) => value.isNotEmpty)
+          .join(', ');
+
+  /// The cart lines were priced by the backend; the server re-prices every
+  /// line again when the order is placed.
+  double get _merchTotal => _itemsTotal;
+
+  /// The delivery fee of the chosen logistics partner, returned by
+  /// GET /api/buyer/checkout. Null while no partner is known, so the screen
+  /// never invents a fee for the buyer.
+  double? get _shippingFee {
+    for (final option in _shippingOptions) {
+      if (option['id']?.toString() == _logisticId) {
+        return (option['fee'] as num?)?.toDouble() ?? 0;
+      }
+    }
+    return null;
+  }
+
+  double get _shippingTotal => _shippingFee ?? 0;
+
+  int _qtyOf(Map<String, dynamic> item) =>
+      (item['qty'] as num?)?.toInt() ?? 1;
+
+  double _priceOf(Map<String, dynamic> item) =>
+      (item['price'] as num?)?.toDouble() ?? 0;
+
+  double get _itemsTotal => widget.items.fold(
+        0,
+        (sum, item) => sum + _priceOf(item) * _qtyOf(item),
+      );
+
+  /// Never more than the merchandise total, exactly like the website.
+  double get _discount {
+    final discount = widget.voucherDiscount;
+    if (discount <= 0) return 0;
+    return discount > _merchTotal ? _merchTotal : discount;
+  }
+
+  double get _grandTotal {
+    final total = _merchTotal + _shippingTotal - _discount;
+    return total < 0 ? 0 : total;
+  }
+
+  // Group lines by the seller name the cart returned.
+  Map<String, List<Map<String, dynamic>>> get _bySeller {
+    final map = <String, List<Map<String, dynamic>>>{};
+    for (final item in widget.items) {
+      final seller = (item['seller_name'] ?? 'NUVORA Store').toString();
+      map.putIfAbsent(seller, () => []).add(item);
     }
     return map;
   }
 
-  void _placeOrder() {
-    setState(() => _loading = true);
-    Future.delayed(const Duration(seconds: 1), () {
-      if (!mounted) return;
-      setState(() => _loading = false);
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-            builder: (_) => const MockupOrderConfirmationScreen()),
-      );
+  /// Opens the buyer's saved addresses and uses the one they pick.
+  Future<void> _pickAddress() async {
+    final selected = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const MockupAddressSelectScreen(selectable: true),
+      ),
+    );
+
+    if (!mounted || selected == null) return;
+
+    setState(() {
+      _addressId = (selected['id'] as num?)?.toInt();
+      final index = _addresses.indexWhere(
+          (address) => (address['id'] as num?)?.toInt() == _addressId);
+      if (index >= 0) _addresses[index] = selected;
     });
+  }
+
+  Future<void> _placeOrder() async {
+    if (_busy) return;
+
+    final address = _selectedAddress;
+    if (address == null) {
+      final add = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Add a delivery address',
+              style: _sans(
+                  size: 16, weight: FontWeight.w700, color: _N.primary)),
+          content: Text(
+            'Every order needs a delivery address. Add one now and it is '
+            'saved to your Nuvora account. Your cart is kept.',
+            style: _sans(size: 13, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Add address'),
+            ),
+          ],
+        ),
+      );
+
+      if (add == true && mounted) {
+        await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const MockupAddEditAddressScreen(),
+          ),
+        );
+        if (mounted) await _loadCheckout();
+      }
+      return;
+    }
+
+    final logisticId = int.tryParse(_logisticId ?? '');
+    if (logisticId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Choose a logistics partner to deliver this order.')),
+      );
+      return;
+    }
+
+    setState(() => _busy = true);
+
+    try {
+      // The website's own checkout: stock, shipping fee, voucher and the
+      // order number all come from the backend, not from this screen.
+      final result = await BuyerApi.instance.placeOrder({
+        'full_name': address['full_name'],
+        'mobile': address['mobile'],
+        'street': address['street'],
+        'barangay': address['barangay'],
+        'municipality': address['municipality'],
+        'province': address['province'],
+        'postal_code': address['postal_code'],
+        'delivery_type': 'standard',
+        'logistic_id': logisticId,
+        'payment_method': _paymentId,
+        if (widget.voucherCode != null) 'voucher_code': widget.voucherCode,
+        'items': [
+          for (final item in widget.items)
+            {
+              'id': (item['product_id'] as num?)?.toInt() ?? 0,
+              if (item['variant_id'] != null) 'variant_id': item['variant_id'],
+              'name': item['name'],
+              'price': _priceOf(item),
+              'qty': _qtyOf(item),
+              'image': item['image'],
+              'color': item['color'],
+              'size': item['size'],
+              'sku': item['sku'],
+            },
+        ],
+      });
+
+      if (!mounted) return;
+
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Order placed',
+              style: _sans(
+                  size: 16, weight: FontWeight.w700, color: _N.primary)),
+          content: Text(
+            'Your order ${result['order_number']} is confirmed. You can '
+            'follow it in My Orders.',
+            style: _sans(size: 13, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not place this order. Try again.')),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.items.isEmpty) {
+      return Scaffold(
+        bottomNavigationBar: const BuyerNavBar(),
+        backgroundColor: _N.surface,
+        appBar: AppBar(
+          backgroundColor: _N.surface,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          foregroundColor: _N.primary,
+          centerTitle: true,
+          title: Text('Checkout', style: _serif(size: 20, height: 1.3)),
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.shopping_cart_outlined,
+                    size: 42, color: _N.outline),
+                const SizedBox(height: 12),
+                Text('Nothing to check out',
+                    style: _serif(size: 18)),
+                const SizedBox(height: 6),
+                Text(
+                  'Select at least one item in your cart first.',
+                  textAlign: TextAlign.center,
+                  style: _sans(size: 12, color: _N.outline),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
+      bottomNavigationBar: const BuyerNavBar(),
       backgroundColor: _N.surface,
       appBar: AppBar(
         backgroundColor: _N.surface,
@@ -217,6 +466,7 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
                 // ── Delivery address ─────────────────────
                 _buildAddressCard(),
                 const SizedBox(height: 14),
+                _buildShippingSelector(),
                 // ── Items per seller ─────────────────────
                 ..._bySeller.entries
                     .map((e) => _buildSellerBlock(e.key, e.value)),
@@ -280,15 +530,10 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
 
   // ── Delivery address ────────────────────────────────────
   Widget _buildAddressCard() {
+    final address = _selectedAddress;
+
     return GestureDetector(
-      onTap: () async {
-        final result = await Navigator.push(
-          context,
-          MaterialPageRoute(
-              builder: (_) => const MockupAddressSelectScreen()),
-        );
-        if (result != null) setState(() => _address = result.toString());
-      },
+      onTap: _loading ? null : _pickAddress,
       child: _card(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -308,50 +553,52 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  Row(
                     children: [
-                      Text('Juan Dela Cruz',
-                          style: _sans(
-                              size: 14,
-                              weight: FontWeight.w600,
-                              color: _N.primary)),
-                      Text('(09171234567)',
-                          style: _sans(
-                              size: 12,
-                              weight: FontWeight.w500,
-                              color: _N.onSurfaceVariant)),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: _N.primary,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text('HOME',
+                      Expanded(
+                        child: Text('Delivery address',
                             style: _sans(
-                              size: 10,
-                              weight: FontWeight.w700,
-                              color: _N.surface,
-                              letterSpacing: 0.8,
-                            )),
+                                size: 14,
+                                weight: FontWeight.w700,
+                                color: _N.primary)),
                       ),
+                      Text(
+                        address == null ? 'Add' : 'Change',
+                        style: _sans(
+                            size: 11,
+                            weight: FontWeight.w700,
+                            color: _N.secondary),
+                      ),
+                      const Icon(Icons.chevron_right,
+                          size: 16, color: _N.secondary),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    _address,
-                    style: _sans(size: 12, height: 1.5),
-                  ),
+                  const SizedBox(height: 4),
+                  if (_loading)
+                    Text('Loading your saved addresses...',
+                        style: _sans(size: 12, height: 1.5))
+                  else if (_error != null)
+                    Text(_error!, style: _sans(size: 12, height: 1.5))
+                  else if (address == null)
+                    Text(
+                      'No saved address yet. Tap here to add your delivery '
+                      'address.',
+                      style: _sans(size: 12, height: 1.5),
+                    )
+                  else ...[
+                    Text(
+                      '${address['full_name']} • ${address['mobile']}',
+                      style: _sans(
+                          size: 12, weight: FontWeight.w600, height: 1.5),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _addressLine(address),
+                      style: _sans(size: 12, height: 1.5),
+                    ),
+                  ],
                 ],
               ),
-            ),
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
-              child: Icon(Icons.chevron_right,
-                  size: 20, color: _N.onSurfaceVariant),
             ),
           ],
         ),
@@ -359,11 +606,79 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
     );
   }
 
-  // ── Seller block ────────────────────────────────────────
-  Widget _buildSellerBlock(String seller, List<_OrderLine> lines) {
-    final sellerShipping =
-        lines.fold(0.0, (s, l) => s + l.shippingFee);
+  // ── Logistics partner ───────────────────────────────────
+  Widget _buildShippingSelector() {
+    if (_shippingOptions.isEmpty) return const SizedBox.shrink();
 
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: _card(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _cardTitle('Logistics Partner', Icons.local_shipping_outlined),
+            const SizedBox(height: 12),
+            for (int i = 0; i < _shippingOptions.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              _shippingOption(_shippingOptions[i]),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _shippingOption(Map<String, dynamic> option) {
+    final id = option['id']?.toString() ?? '';
+    final selected = _logisticId == id;
+    final fee = (option['fee'] as num?)?.toDouble() ?? 0;
+
+    return GestureDetector(
+      onTap: () => setState(() => _logisticId = id),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: selected ? _N.sageWash : _N.card,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? _N.primary : _N.border,
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              selected
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_off,
+              size: 18,
+              color: _N.primary,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                option['label']?.toString() ?? id,
+                style: _sans(
+                  size: 13,
+                  weight: FontWeight.w600,
+                  color: _N.primary,
+                ),
+              ),
+            ),
+            Text(_money(fee),
+                style: _sans(size: 13, weight: FontWeight.w600)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Seller block ────────────────────────────────────────
+  Widget _buildSellerBlock(
+    String seller,
+    List<Map<String, dynamic>> lines,
+  ) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: _card(
@@ -431,40 +746,19 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            // Shipping fee
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xB3F6F3F2),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: _N.secondaryContainer),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.local_shipping_outlined,
-                      size: 18, color: _N.secondary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text('Shipping fee',
-                        style: _sans(
-                            size: 13,
-                            weight: FontWeight.w500,
-                            color: _N.onSurfaceVariant)),
-                  ),
-                  Text(
-                    sellerShipping == 0
-                        ? 'FREE'
-                        : '₱${sellerShipping.toStringAsFixed(0)}',
-                    style: _sans(
-                      size: 13,
-                      weight: FontWeight.w700,
-                      color: sellerShipping == 0
-                          ? _N.secondary
-                          : _N.primary,
-                    ),
-                  ),
-                ],
-              ),
+            // Delivery is charged once for the whole order (see Payment
+            // Summary), so the seller block never invents a second fee.
+            Row(
+              children: [
+                const Icon(Icons.local_shipping_outlined,
+                    size: 16, color: _N.secondary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('Delivery fee is shown in the Payment Summary.',
+                      style: _sans(
+                          size: 11.5, color: _N.onSurfaceVariant)),
+                ),
+              ],
             ),
           ],
         ),
@@ -472,7 +766,14 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
     );
   }
 
-  Widget _buildLine(_OrderLine l) {
+  Widget _buildLine(Map<String, dynamic> item) {
+    final qty = _qtyOf(item);
+    final price = _priceOf(item);
+    final variant = [
+      item['color'],
+      item['size'],
+    ].where((value) => (value ?? '').toString().trim().isNotEmpty).join(' · ');
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -480,66 +781,85 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
           width: 72,
           height: 72,
           decoration: BoxDecoration(
-            color: Color.lerp(Colors.white, l.color, 0.12),
+            color: _N.surfaceLow,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: _N.border),
           ),
-          child: Icon(Icons.inventory_2_outlined,
-              color: l.color, size: 26),
+          clipBehavior: Clip.antiAlias,
+          child: BuyerProductImage(
+            url: item['image'],
+            label: (item['name'] ?? '').toString(),
+            iconSize: 24,
+          ),
         ),
         const SizedBox(width: 12),
         Expanded(
-          child: SizedBox(
-            height: 72,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  l.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: _sans(
-                    size: 14,
-                    weight: FontWeight.w600,
-                    color: _N.primary,
-                    height: 1.3,
-                  ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                (item['name'] ?? 'Product').toString(),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: _sans(
+                  size: 14,
+                  weight: FontWeight.w600,
+                  color: _N.primary,
+                  height: 1.3,
                 ),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Text(
-                      '₱${l.subtotal.toStringAsFixed(0)}',
-                      style: _sans(
-                        size: 17,
-                        weight: FontWeight.w700,
-                        color: _N.primary,
-                        letterSpacing: -0.2,
-                      ),
-                    ),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: _N.surfaceLow,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text('Qty: ${l.qty}',
-                          style: _sans(
-                              size: 12,
-                              weight: FontWeight.w600,
-                              color: _N.onSurfaceVariant)),
-                    ),
-                  ],
-                ),
+              ),
+              if (variant.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(variant,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _sans(size: 11, color: _N.outline)),
               ],
-            ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Text(
+                    _money(price * qty),
+                    style: _sans(
+                      size: 16,
+                      weight: FontWeight.w700,
+                      color: _N.primary,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                  const Spacer(),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: _N.surfaceLow,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text('Qty: $qty',
+                        style: _sans(
+                            size: 12,
+                            weight: FontWeight.w600,
+                            color: _N.onSurfaceVariant)),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ],
     );
+  }
+
+  String _money(num value) {
+    final hasCents = value % 1 != 0;
+    final parts = value.toStringAsFixed(hasCents ? 2 : 0).split('.');
+    final digits = parts.first;
+    final buffer = StringBuffer();
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) buffer.write(',');
+      buffer.write(digits[i]);
+    }
+    return '₱$buffer${parts.length > 1 ? '.${parts.last}' : ''}';
   }
 
   // ── Payment method ──────────────────────────────────────
@@ -639,11 +959,23 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
               style: _sans(
                   size: 14, weight: FontWeight.w700, color: _N.primary)),
           const SizedBox(height: 12),
-          _row('Merchandise Total',
-              '₱${_itemsTotal.toStringAsFixed(0)}'),
+          _row('Merchandise Total', _money(_merchTotal)),
           const SizedBox(height: 10),
-          _row('Total Shipping Fee',
-              '₱${_shippingTotal.toStringAsFixed(0)}'),
+          _row(
+            'Total Shipping Fee',
+            _shippingFee == null
+                ? 'Choose a logistics partner'
+                : (_shippingTotal == 0
+                    ? 'FREE'
+                    : _money(_shippingTotal)),
+          ),
+          if (_discount > 0) ...[
+            const SizedBox(height: 10),
+            _row(
+              'Voucher${widget.voucherCode != null ? ' (${widget.voucherCode})' : ''}',
+              '−${_money(_discount)}',
+            ),
+          ],
           const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.only(top: 12),
@@ -662,7 +994,7 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
                           color: _N.primary)),
                 ),
                 Text(
-                  '₱${_grandTotal.toStringAsFixed(0)}',
+                  _money(_grandTotal),
                   style: _serif(
                       size: 22, weight: FontWeight.w700, height: 1.3),
                 ),
@@ -734,7 +1066,7 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
                       style: _sans(
                           size: 12, color: _N.onSurfaceVariant)),
                   Text(
-                    '₱${_grandTotal.toStringAsFixed(0)}',
+                    _money(_grandTotal),
                     style: _serif(
                         size: 20, weight: FontWeight.w700, height: 1.3),
                   ),
@@ -743,7 +1075,7 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
               const SizedBox(width: 20),
               Expanded(
                 child: FilledButton(
-                  onPressed: _loading ? null : _placeOrder,
+                  onPressed: _busy ? null : _placeOrder,
                   style: FilledButton.styleFrom(
                     backgroundColor: _N.primary,
                     disabledBackgroundColor: _N.primary,
@@ -753,7 +1085,7 @@ class _MockupCheckoutScreenState extends State<MockupCheckoutScreen> {
                     elevation: 3,
                     shadowColor: const Color(0x40173628),
                   ),
-                  child: _loading
+                  child: _busy
                       ? const SizedBox(
                           width: 20,
                           height: 20,

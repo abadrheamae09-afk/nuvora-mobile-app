@@ -121,12 +121,15 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
   String? _licenseFileName;
   String? _licenseFilePath;
 
-  // Step 4 — apply choice.
+  // Step 4 — logistics company and apply choice.
   String? _applyTo;
+  List<Map<String, dynamic>> _logistics = [];
   List<Map<String, dynamic>> _provinceHubs = [];
   List<Map<String, dynamic>> _stationHubs = [];
   bool _loadingHubs = false;
   String? _hubsError;
+  String? _logisticId;
+  String? _logisticName;
   String? _provinceHubId;
   String? _stationHubId;
   bool _agreed = false;
@@ -281,17 +284,40 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
       _hubsError = null;
     });
     try {
-      final data = await DriverApi.instance.hubs();
+      final companies = await DriverApi.instance.logistics();
       if (!mounted) return;
       setState(() {
-        _provinceHubs = (data['province_hubs'] as List<dynamic>? ?? [])
-            .map((hub) => Map<String, dynamic>.from(hub as Map))
-            .toList();
-        _stationHubs = (data['station_hubs'] as List<dynamic>? ?? [])
-            .map((hub) => Map<String, dynamic>.from(hub as Map))
-            .toList();
-        if (_provinceHubs.isEmpty) {
-          _hubsError = 'No Province Hub is accepting applications right now.';
+        _logistics = companies;
+        _provinceHubs = [
+          for (final company in companies)
+            for (final hub
+                in (company['province_hubs'] as List<dynamic>? ?? []))
+              {
+                ...Map<String, dynamic>.from(hub as Map),
+                'logistic_id': company['id'],
+              },
+        ];
+        _stationHubs = [
+          for (final company in companies)
+            for (final hub
+                in (company['station_hubs'] as List<dynamic>? ?? []))
+              {
+                ...Map<String, dynamic>.from(hub as Map),
+                'logistic_id': company['id'],
+              },
+        ];
+
+        // Drop the previous choice if that company is no longer available.
+        if (!_logistics.any((c) => c['id']?.toString() == _logisticId)) {
+          _logisticId = null;
+          _logisticName = null;
+          _provinceHubId = null;
+          _stationHubId = null;
+        }
+
+        if (_logistics.isEmpty) {
+          _hubsError =
+              'No logistics company is accepting driver applications right now.';
         }
       });
     } on DriverApiException catch (error) {
@@ -300,11 +326,42 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
       if (mounted) {
         setState(
           () => _hubsError =
-              'Cannot load the hub list from ${DriverApi.baseUrl}.',
+              'Cannot load the logistics companies from ${DriverApi.baseUrl}.',
         );
       }
     } finally {
       if (mounted) setState(() => _loadingHubs = false);
+    }
+  }
+
+  List<Map<String, dynamic>> get _provinceHubsForCompany => [
+        for (final hub in _provinceHubs)
+          if (_logisticId != null &&
+              hub['logistic_id']?.toString() == _logisticId)
+            hub,
+      ];
+
+  List<Map<String, dynamic>> get _stationHubsForCompany => [
+        for (final hub in _stationHubs)
+          if (_logisticId != null &&
+              hub['logistic_id']?.toString() == _logisticId)
+            hub,
+      ];
+
+  void _chooseLogistic(String? value) {
+    if (value == null) return;
+    for (final company in _logistics) {
+      if (company['id']?.toString() == value) {
+        setState(() {
+          _logisticId = value;
+          _logisticName = company['name']?.toString();
+          _provinceHubId = null;
+          _stationHubId = null;
+          _flagged.remove('logistic');
+          _flagged.remove('hub');
+        });
+        return;
+      }
     }
   }
 
@@ -340,7 +397,7 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
   }
 
   Map<String, dynamic>? get _selectedProvinceHub {
-    for (final hub in _provinceHubs) {
+    for (final hub in _provinceHubsForCompany) {
       if (hub['id']?.toString() == _provinceHubId) return hub;
     }
     return null;
@@ -349,7 +406,7 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
   /// The Station Hub the address points at, when the list already has one in
   /// that municipality. The server makes the final match.
   Map<String, dynamic>? get _stationInMyCity {
-    for (final hub in _stationHubs) {
+    for (final hub in _stationHubsForCompany) {
       if (_cityCode != null && hub['municipality_code']?.toString() == _cityCode) {
         return hub;
       }
@@ -435,6 +492,7 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
       ]);
     } else {
       checks.addAll([
+        ('logistic', _logisticId == null),
         ('applyTo', _applyTo == null),
         (
           'hub',
@@ -651,6 +709,7 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
           'password_confirmation': _confirm.text,
           'phone_number': _phone.text.trim().replaceAll(' ', ''),
           'apply_to': _applyTo!,
+          'logistic_id': _logisticId!,
           if (_applyTo == 'station')
             'station_hub_id': _stationHubId!
           else
@@ -1341,7 +1400,7 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
   // Step 4 ────────────────────────────────────────────────────────────────
 
   Widget _stepApply() {
-    final stationItems = _stationHubs
+    final stationItems = _stationHubsForCompany
         .map(
           (hub) => RegDropdownItem(
             hub['id'].toString(),
@@ -1349,7 +1408,7 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
           ),
         )
         .toList();
-    final provinceItems = _provinceHubs
+    final provinceItems = _provinceHubsForCompany
         .map(
           (hub) => RegDropdownItem(
             hub['id'].toString(),
@@ -1358,7 +1417,7 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
         )
         .toList();
     final reviewHub = _applyTo == 'station'
-        ? _hubName(_stationHubs, _stationHubId, 'Station Hub')
+        ? _hubName(_stationHubsForCompany, _stationHubId, 'Station Hub')
         : (_selectedProvinceHub?['name']?.toString() ?? 'Province Hub');
     final bothNote = _applyTo == 'both'
         ? 'Your Station Hub can see your details but does not approve you. '
@@ -1370,8 +1429,8 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const RegisterSectionHeader(
-          title: 'Where do you want to apply?',
-          subtitle: 'This decides which hub reviews and approves you',
+          title: 'Logistics company',
+          subtitle: 'Choose the company you want to drive for',
         ),
         const SizedBox(height: 14),
         if (_hubsError != null) ...[
@@ -1387,6 +1446,38 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
           ),
           const SizedBox(height: 6),
         ],
+        _keyed(
+          'logistic',
+          RegDropdown(
+            id: 'logistic',
+            label: 'Logistics company you are applying into',
+            hint: _loadingHubs
+                ? 'Loading logistics companies…'
+                : _logistics.isEmpty
+                    ? 'No logistics company is available'
+                    : 'Select logistics company',
+            value: _logisticId,
+            required: true,
+            items: _logistics
+                .map(
+                  (company) => RegDropdownItem(
+                    company['id'].toString(),
+                    company['name']?.toString() ?? 'Logistics company',
+                  ),
+                )
+                .toList(),
+            emptyNote: !_loadingHubs && _logistics.isEmpty
+                ? 'No logistics company is accepting driver applications right now.'
+                : null,
+            onChanged: _chooseLogistic,
+          ),
+        ),
+        const SizedBox(height: 24),
+        const RegisterSectionHeader(
+          title: 'Where do you want to apply?',
+          subtitle: 'This decides which hub reviews and approves you',
+        ),
+        const SizedBox(height: 14),
         _keyed(
           'applyTo',
           Column(
@@ -1536,6 +1627,18 @@ class _DriverRegisterScreenState extends State<DriverRegisterScreen> {
               label: 'Expires',
               value: _licenseExpiry == null ? '' : _fmtDate(_licenseExpiry!),
             ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        RegReviewCard(
+          title: 'Logistics & hub',
+          onEdit: () => _goToStep(3),
+          rows: [
+            RegReviewRow(
+              label: 'Logistics partner',
+              value: _logisticName ?? '',
+            ),
+            RegReviewRow(label: 'Reviewing hub', value: reviewHub),
           ],
         ),
         const SizedBox(height: 16),

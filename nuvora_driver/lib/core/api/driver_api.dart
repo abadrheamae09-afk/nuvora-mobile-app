@@ -171,6 +171,23 @@ class DriverApi {
     return _body(response);
   }
 
+  /// Approved logistics companies, each with the Province and Station Hubs
+  /// that company runs, for the application's logistics step.
+  Future<List<Map<String, dynamic>>> logistics() async {
+    final response = await http
+        .get(
+          Uri.parse('${await _base()}/driver/logistics'),
+          headers: {'Accept': 'application/json'},
+        )
+        .timeout(const Duration(seconds: 25));
+    final data = _body(response);
+
+    return [
+      for (final row in (data['logistics'] as List<dynamic>? ?? []))
+        if (row is Map) Map<String, dynamic>.from(row),
+    ];
+  }
+
   /// Provinces from the same PSGC proxy the Nuvora rider app reads.
   Future<List<Map<String, dynamic>>> provinces() =>
       _addressList('address/provinces');
@@ -418,6 +435,10 @@ class DriverApi {
         .map((trip) => Map<String, dynamic>.from(trip))
         .toList(growable: false);
   }
+
+  /// Completed trips and their pay, with the summary the Earnings screen shows.
+  Future<Map<String, dynamic>> earnings() =>
+      _authorizedGet('/driver/earnings', fallbackMessage: 'Could not load your earnings.');
 
   /// Starts the trip. The server refuses with a 409 and a readable reason when
   /// a manifest parcel has not been scanned on board yet.

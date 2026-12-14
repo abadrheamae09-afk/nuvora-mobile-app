@@ -5,6 +5,8 @@
 // ============================================================
 
 import 'package:flutter/material.dart';
+
+import '../../core/navigation/buyer_nav_bar.dart';
 import 'my_orders_screen.dart';
 
 const List<String> _reasons = [
@@ -248,7 +250,13 @@ class _MockupCancelOrderScreenState
           _buildReasonCard(),
         ],
       ),
-      bottomNavigationBar: _buildBottomBar(context),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildBottomBar(context),
+          const BuyerNavBar(current: BuyerTab.account),
+        ],
+      ),
     );
   }
 

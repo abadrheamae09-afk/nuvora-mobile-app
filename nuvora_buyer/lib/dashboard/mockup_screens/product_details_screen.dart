@@ -14,8 +14,15 @@
 //   • Seller card / Visit   -> MockupSellerStoreScreen
 // ============================================================
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+
+import '../../core/api/buyer_api.dart';
+import '../../core/media/buyer_images.dart';
 import '../../core/navigation/buyer_nav_bar.dart';
+import '../../core/widgets/buyer_add_to_cart_modal.dart';
+import '../../core/widgets/buyer_product_image.dart';
 import 'seller_store_screen.dart';
 import 'cart_screen.dart';
 
@@ -110,10 +117,23 @@ String _peso(int v) {
 enum _SheetMode { select, cart, buy }
 
 class MockupProductDetailsScreen extends StatefulWidget {
-  const MockupProductDetailsScreen({super.key, this.product});
+  const MockupProductDetailsScreen({
+    super.key,
+    this.productId,
+    this.product,
+    this.fromTab,
+  });
 
-  /// A real product from the catalogue; null keeps the demo product.
+  /// Database id of the product to load (`/api/products/{id}`).
+  /// When provided and [product] is null, the screen loads the real
+  /// product from the API (including the "You may also like" list).
+  final int? productId;
+
+  /// A product supplied by the caller (for example a cached route).
+  /// When non-null it takes precedence over [productId].
   final Map<String, dynamic>? product;
+
+  final BuyerTab? fromTab;
 
   @override
   State<MockupProductDetailsScreen> createState() =>
@@ -122,101 +142,491 @@ class MockupProductDetailsScreen extends StatefulWidget {
 
 class _MockupProductDetailsScreenState
     extends State<MockupProductDetailsScreen> {
-  static const int _basePrice = 1299;
-  static const int _originalPrice = 2499;
   static const int _maxPerPurchase = 5;
 
   int _qty = 1;
   bool _inWishlist = false;
   int _imageIndex = 0;
-  String _selectedVariant = 'Black';
-  String _selectedCase = 'Standard (USB-C)';
   bool _addedToCart = false;
+  bool _addingToCart = false;
+  bool _buyingNow = false;
 
-  // Dummy colour variants
-  final _variants = ['Black', 'White', 'Navy', 'Rose Gold'];
+  // Real product loaded from the API (when [widget.productId] is set).
+  Map<String, dynamic>? _product;
+  List<Map<String, dynamic>> _vouchers = const [];
+  List<Map<String, dynamic>> _related = const [];
+  bool _loading = true;
+  String? _error;
 
-  // Swatch colour for each variant
-  final _variantColors = const {
-    'Black': Color(0xFF1C1B1B),
-    'White': Color(0xFFF3EFE6),
-    'Navy': Color(0xFF1E3A5F),
-    'Rose Gold': Color(0xFFC98B7B),
-  };
+  final PageController _galleryCtrl = PageController();
 
-  // Dummy stock per variant
-  final _variantStock = const {
-    'Black': 48,
-    'White': 32,
-    'Navy': 18,
-    'Rose Gold': 6,
-  };
+  /// The seller's real photos, in the order the product page on the website
+  /// shows them (`product.images`). Empty when the product has no photo;
+  /// the gallery then renders the shared placeholder.
+  List<_GalleryImage> _images = const [];
 
-  // Dummy second option group (price delta in pesos)
-  final _cases = const {
-    'Standard (USB-C)': 0,
-    'Wireless Case': 200,
-  };
+  /// Colour and size options plus the variant rows from the same API payload
+  /// the website's product page reads (`colors`, `sizes`, `variants`).
+  List<Map<String, dynamic>> _colorOptions = const [];
+  List<String> _sizeOptions = const [];
+  List<Map<String, dynamic>> _variantRows = const [];
+  String? _selectedColor;
+  String? _selectedSize;
 
-  // Dummy image accent colours (acts as placeholder for real images)
-  final _imageColors = [
-    const Color(0xFF466555),
-    const Color(0xFF44664B),
-    const Color(0xFF2E4D3E),
-    const Color(0xFF173628),
-  ];
+  @override
+  void dispose() {
+    _galleryCtrl.dispose();
+    super.dispose();
+  }
 
-  int get _unitPrice => _basePrice + (_cases[_selectedCase] ?? 0);
-  int get _stock => _variantStock[_selectedVariant] ?? 0;
+  Map<String, dynamic>? get _currentVariant {
+    for (final row in _variantRows) {
+      final color = (row['color_name'] ?? '').toString();
+      final size = (row['size'] ?? '').toString();
+      final colorOk = _selectedColor == null || color == _selectedColor;
+      final sizeOk = _selectedSize == null || size == _selectedSize;
+      if (colorOk && sizeOk) return row;
+    }
+    return null;
+  }
+
+  /// The database id the cart and checkout endpoints need.
+  int get _productId =>
+      (widget.productId != null && widget.productId! > 0)
+          ? widget.productId!
+          : (_product?['id'] as num?)?.toInt() ?? 0;
+
+  /// The variant row the buyer picked, as the backend's `variant_id`.
+  int? get _variantId => (_currentVariant?['id'] as num?)?.toInt();
+
+  int get _productPrice {
+    final raw = _product?['price'];
+    return raw is num ? raw.toInt() : 0;
+  }
+
+  int get _unitPrice {
+    final raw = _currentVariant?['price'];
+    return raw is num ? raw.toInt() : _productPrice;
+  }
+
+  int get _stock {
+    final raw = _currentVariant?['stock'] ?? _product?['stock'];
+    return raw is num ? raw.toInt() : 0;
+  }
+
+  int get _compareAtPrice {
+    final raw = _product?['compare_at_price'];
+    return raw is num ? raw.toInt() : 0;
+  }
+
+  double get _ratingAverage {
+    final rating = _product?['rating'];
+    final raw = rating is Map ? rating['average'] : null;
+    return raw is num ? raw.toDouble() : 0;
+  }
+
+  int get _reviewCount {
+    final raw = _product?['review_count'];
+    return raw is num ? raw.toInt() : 0;
+  }
+
+  int get _soldCount {
+    final raw = _product?['sold_count'];
+    return raw is num ? raw.toInt() : 0;
+  }
+
+  Map<String, dynamic>? get _store {
+    final store = _product?['store'];
+    return store is Map ? Map<String, dynamic>.from(store) : null;
+  }
+
+  String get _storeName =>
+      (_store?['name'] ?? 'NUVORA Store').toString();
+
+  int get _storeId {
+    final raw = _store?['id'];
+    return raw is num ? raw.toInt() : 0;
+  }
+
+  bool get _storeVerified => _store?['verified'] == true;
+
+  Color? get _selectedColorSwatch {
+    for (final option in _colorOptions) {
+      if ((option['name'] ?? '').toString() == _selectedColor) {
+        return _hexColor(option['hex']?.toString());
+      }
+    }
+    return null;
+  }
+
+  String get _categoryLabel {
+    final category = _product?['category'];
+    final name = category is Map ? (category['name'] ?? '').toString() : '';
+    return name.trim().isEmpty ? 'NUVORA' : name.trim().toUpperCase();
+  }
+
   int get _maxQty => _stock < _maxPerPurchase ? _stock : _maxPerPurchase;
-  String get _summary => '$_selectedVariant, $_selectedCase';
 
-  void _selectVariant(String v) {
+  String get _summary {
+    final parts = <String>[
+      if (_selectedColor != null) _selectedColor!,
+      if (_selectedSize != null && _sizeOptions.length > 1) _selectedSize!,
+    ];
+    return parts.isEmpty ? 'Default' : parts.join(', ');
+  }
+
+  @override
+  void initState() {
+    super.initState();
+
+    // Use a pre-supplied product when available (for example a cached
+    // route); otherwise load the real product from the API.
+    if (widget.product != null) {
+      final product = Map<String, dynamic>.from(widget.product!);
+      final recommended = product['recommended'];
+      if (recommended is List) {
+        _related = [
+          for (final row in recommended)
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+      }
+      _applyProduct(product);
+      _loading = false;
+    } else if (widget.productId != null && widget.productId! > 0) {
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    if (!mounted) return;
+    setState(() => _loading = true);
+
+    try {
+      final data = await BuyerApi.instance.productDetail(widget.productId!);
+      final product = Map<String, dynamic>.from(data['product'] as Map);
+
+      final recommended = data['recommended'];
+      if (recommended is List) {
+        _related = [
+          for (final row in recommended)
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+      } else {
+        _related = const [];
+      }
+
+      final store = product['store'] is Map
+          ? Map<String, dynamic>.from(product['store'] as Map)
+          : <String, dynamic>{};
+      final storeId = (store['id'] as num?)?.toInt() ?? 0;
+
+      var vouchers = <Map<String, dynamic>>[];
+      if (storeId > 0) {
+        try {
+          final vouchersData = await BuyerApi.instance.storeVouchers(storeId);
+          vouchers = vouchersData.map((v) => Map<String, dynamic>.from(v)).toList();
+        } catch (_) {
+          // Vouchers are non-critical; keep the product page usable.
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _applyProduct(product);
+        _vouchers = vouchers;
+        _loading = false;
+        _error = null;
+        _inWishlist = false;
+        _qty = 1;
+      });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error.statusCode == 404
+            ? 'This product is no longer available.'
+            : error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load this product. Check your connection.';
+      });
+    }
+  }
+
+  /// Reads the same fields the buyer website's product page reads. The
+  /// gallery never invents a photo: when the product has none, [_images] stays
+  /// empty and [BuyerProductImage] draws its placeholder.
+  void _applyProduct(Map<String, dynamic> product) {
+    _product = product;
+    _images = _galleryImagesOf(product);
+    _imageIndex = 0;
+
+    final colors = product['colors'];
+    _colorOptions = [
+      for (final row in (colors is List ? colors : const []))
+        if (row is Map) Map<String, dynamic>.from(row),
+    ];
+
+    final sizes = product['sizes'];
+    _sizeOptions = [
+      for (final row in (sizes is List ? sizes : const []))
+        if (row.toString().trim().isNotEmpty) row.toString().trim(),
+    ];
+
+    final variants = product['variants'];
+    _variantRows = [
+      for (final row in (variants is List ? variants : const []))
+        if (row is Map) Map<String, dynamic>.from(row),
+    ];
+
+    _selectedColor = _colorOptions.isEmpty
+        ? null
+        : (_colorOptions.first['name'] ?? '').toString();
+    _selectedSize = _sizeOptions.isEmpty ? null : _sizeOptions.first;
+
+    // A reload can arrive while the gallery is already scrolled (for
+    // example after a retry); start that new photo list from the first one.
+    if (_galleryCtrl.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _galleryCtrl.hasClients) _galleryCtrl.jumpToPage(0);
+      });
+    }
+  }
+
+  /// Every photo this product really has, read through the one shared URL
+  /// builder the other buyer screens use ([BuyerImages]).
+  ///
+  /// [BuyerImages.galleryOf] accepts the API's list shape (and a JSON string
+  /// or plain list of paths), resolves relative paths and old hosts, and
+  /// deduplicates. The product's own `image` is the cover fallback, exactly
+  /// like the website's cards.
+  List<_GalleryImage> _galleryImagesOf(Map<String, dynamic> product) {
+    final images = [
+      for (final image in BuyerImages.galleryOf(product))
+        _GalleryImage(
+          url: image.url,
+          thumbUrl: image.thumbUrl,
+          color: image.color,
+        ),
+    ];
+
+    if (images.isEmpty) {
+      final cover = BuyerImages.forProduct(product);
+      if (cover != null) {
+        images.add(_GalleryImage(url: cover, thumbUrl: '', color: ''));
+      }
+    }
+
+    return images;
+  }
+
+  void _selectColor(String name) {
+    if (_selectedColor == name) return;
     setState(() {
-      _selectedVariant = v;
-      _imageIndex = _variants.indexOf(v).clamp(0, _imageColors.length - 1);
+      _selectedColor = name;
+      if (_qty > _maxQty) _qty = _maxQty;
+    });
+
+    // Same behaviour as the website: a colour-tagged photo jumps the gallery.
+    final index = _images.indexWhere(
+      (image) => image.color.toLowerCase() == name.toLowerCase(),
+    );
+    if (index >= 0) _galleryGoTo(index);
+  }
+
+  void _selectSize(String size) {
+    setState(() {
+      _selectedSize = size;
       if (_qty > _maxQty) _qty = _maxQty;
     });
   }
 
-  void _addToCart() {
-    setState(() => _addedToCart = true);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 90),
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(999)),
-        content: Row(
-          children: [
-            const Icon(Icons.check_circle_outline_rounded,
-                size: 18, color: Color(0xFFC7EBD6)),
-            const SizedBox(width: 8),
-            Text('Added to cart!',
-                style: _body(13, w: FontWeight.w600, color: Colors.white)),
-          ],
+  void _galleryGoTo(int index) {
+    if (!_galleryCtrl.hasClients || _images.isEmpty) return;
+    final target = index.clamp(0, _images.length - 1);
+    _galleryCtrl.animateToPage(
+      target,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _onGalleryPage(int index) {
+    setState(() => _imageIndex = index);
+
+    // Swiping onto a colour-tagged photo selects that colour, like the site.
+    final color = _images[index].color;
+    if (color.isEmpty || _selectedColor == color) return;
+    final hasOption = _colorOptions.any(
+      (option) => (option['name'] ?? '').toString().toLowerCase() == color.toLowerCase(),
+    );
+    if (!hasOption) return;
+    final match = _colorOptions.firstWhere(
+      (option) => (option['name'] ?? '').toString().toLowerCase() == color.toLowerCase(),
+    );
+    _selectColor((match['name'] ?? color).toString());
+  }
+
+  void _openImageViewer() {
+    if (_images.isEmpty) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _ProductImageViewer(
+          images: [for (final image in _images) BuyerImages.resolve(image.url)],
+          initialIndex: _imageIndex,
+          label: (_product?['name'] ?? 'Product').toString(),
         ),
-        action: SnackBarAction(
-          label: 'View Cart',
-          textColor: const Color(0xFFACCEBA),
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const MockupCartScreen()),
-          ),
-        ),
-        backgroundColor: _T.primaryContainer,
       ),
     );
   }
 
-  // Buy Now: adds the item, then opens the cart (existing route).
-  // Swap MockupCartScreen for your checkout screen if you have one.
-  void _buyNow() {
-    setState(() => _addedToCart = true);
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const MockupCartScreen()),
+  /// Plain in-app message. Errors are always red and are never the success
+  /// modal, so a failed add can only ever show the failure.
+  void _notify(String message, {bool error = false}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 90),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+          backgroundColor: error ? _T.error : _T.primaryContainer,
+          content: Row(
+            children: [
+              Icon(
+                error
+                    ? Icons.error_outline_rounded
+                    : Icons.check_circle_outline_rounded,
+                size: 18,
+                color: Colors.white,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: _body(13, w: FontWeight.w600, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+  }
+
+  /// The real add: POST /api/buyer/cart with the product, the selected
+  /// variant and the quantity. The success modal is shown only after the
+  /// server confirms the line was saved.
+  Future<void> _addToCart() async {
+    if (_addingToCart) return;
+
+    final productId = _productId;
+    if (productId <= 0) {
+      _notify('This product could not be identified. Please reload it.',
+          error: true);
+      return;
+    }
+    if (_stock <= 0) {
+      _notify('This item is out of stock.', error: true);
+      return;
+    }
+    if (_variantRows.isNotEmpty && _variantId == null) {
+      _notify('Choose an available colour and size first.', error: true);
+      return;
+    }
+
+    setState(() => _addingToCart = true);
+
+    try {
+      final result = await BuyerApi.instance.addToCart(
+        productId,
+        variantId: _variantId,
+        qty: _qty,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _addingToCart = false;
+        _addedToCart = true;
+      });
+
+      unawaited(BuyerNavCounts.refresh());
+
+      await BuyerAddToCartModal.show(
+        context,
+        productName: (_product?['name'] ?? 'Product').toString(),
+        cartCount: (result['cart_count'] as num?)?.toInt(),
+        onViewCart: _openCart,
+      );
+    } on BuyerApiException catch (error) {
+      _notify(error.message, error: true);
+    } catch (_) {
+      _notify('Could not add this item to your cart. Please try again.',
+          error: true);
+    } finally {
+      if (mounted) setState(() => _addingToCart = false);
+    }
+  }
+
+  void _openCart() {
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const MockupCartScreen()),
     );
+  }
+
+  /// Buy Now: the backend prices this one product (GET /api/buyer/buy-now)
+  /// and checkout is opened with that single line only — never the cart's
+  /// other products.
+  Future<void> _buyNow() async {
+    if (_buyingNow) return;
+
+    final productId = _productId;
+    if (productId <= 0) {
+      _notify('This product could not be identified. Please reload it.',
+          error: true);
+      return;
+    }
+    if (!await BuyerApi.instance.hasSession()) {
+      _notify('Please sign in to check out.', error: true);
+      return;
+    }
+
+    setState(() => _buyingNow = true);
+
+    try {
+      final data = await BuyerApi.instance.buyNowCheckout(
+        productId: productId,
+        variantId: _variantId,
+        qty: _qty,
+      );
+
+      final rows = data['items'];
+      final items = [
+        for (final row in (rows is List ? rows : const []))
+          if (row is Map) Map<String, dynamic>.from(row),
+      ];
+
+      if (!mounted) return;
+      if (items.isEmpty) {
+        _notify('Could not start checkout for this item.', error: true);
+        return;
+      }
+
+      await Navigator.of(context).push(buyerCheckoutRoute(items: items));
+    } on BuyerApiException catch (error) {
+      _notify(error.message, error: true);
+    } catch (_) {
+      _notify('Could not start checkout. Please try again.', error: true);
+    } finally {
+      if (mounted) setState(() => _buyingNow = false);
+    }
   }
 
   // ----------------------------------------------------------
@@ -357,14 +767,20 @@ class _MockupProductDetailsScreenState
                   Container(
                     width: 80,
                     height: 80,
+                    clipBehavior: Clip.antiAlias,
                     decoration: BoxDecoration(
-                      color: Color.alphaBlend(
-                          _imageColors[_imageIndex].withAlpha(36), _T.card),
+                      color: _T.containerLow,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: _T.primary.withOpacity(0.1)),
                     ),
-                    child: Icon(Icons.headphones_rounded,
-                        size: 40, color: _imageColors[_imageIndex]),
+                    child: BuyerProductImage(
+                      url: _images.isEmpty ? null : _images[_imageIndex].url,
+                      label: (_product?['name'] ?? 'Product').toString(),
+                      iconSize: 30,
+                      backgroundColor: _T.containerLow,
+                      placeholderColor: _T.outlineVariant,
+                      cacheWidth: 160,
+                    ),
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -375,15 +791,17 @@ class _MockupProductDetailsScreenState
                           crossAxisAlignment: CrossAxisAlignment.baseline,
                           textBaseline: TextBaseline.alphabetic,
                           children: [
-                            Text(_peso(widget.product?['price'] is num ? (widget.product!['price'] as num).toInt() : _unitPrice),
+                            Text(_peso(_unitPrice),
                                 style: _body(22,
                                     w: FontWeight.w700,
                                     color: _T.primary,
                                     letterSpacing: -0.3)),
-                            const SizedBox(width: 8),
-                            Text(_peso(widget.product?['old_price'] is num ? (widget.product!['old_price'] as num).toInt() : _originalPrice),
-                                style: _body(12, color: _T.outline).copyWith(
-                                    decoration: TextDecoration.lineThrough)),
+                            if (_compareAtPrice > _unitPrice) ...[
+                              const SizedBox(width: 8),
+                              Text(_peso(_compareAtPrice),
+                                  style: _body(12, color: _T.outline).copyWith(
+                                      decoration: TextDecoration.lineThrough)),
+                            ],
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -435,62 +853,70 @@ class _MockupProductDetailsScreenState
               ),
               const SizedBox(height: 16),
               divider,
-              // color options
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    sectionTitle('Color Option', _selectedVariant),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _variants
-                          .map((v) => chip(
-                                label: v,
-                                dot: _variantColors[v],
-                                selected: _selectedVariant == v,
-                                onTap: () => update(() {
-                                  _selectedVariant = v;
-                                  _imageIndex = _variants
-                                      .indexOf(v)
-                                      .clamp(0, _imageColors.length - 1);
-                                  if (_qty > _maxQty) _qty = _maxQty;
-                                }),
-                              ))
-                          .toList(),
-                    ),
-                  ],
+              // Real colour options from the product's variants.
+              if (_colorOptions.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      sectionTitle('Colour', _selectedColor ?? ''),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: _colorOptions.map((option) {
+                          final name = (option['name'] ?? 'Default').toString();
+                          return chip(
+                            label: name,
+                            dot: _hexColor(option['hex']?.toString()),
+                            selected: _selectedColor == name,
+                            onTap: () {
+                              update(() {
+                                _selectedColor = name;
+                                if (_qty > _maxQty) _qty = _maxQty;
+                              });
+                              final index = _images.indexWhere((image) =>
+                                  image.color.toLowerCase() ==
+                                  name.toLowerCase());
+                              if (index >= 0) _galleryGoTo(index);
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              divider,
-              // case / specification options
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    sectionTitle('Charging Case', _selectedCase),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _cases.entries.map((e) {
-                        final label = e.value == 0
-                            ? e.key
-                            : '${e.key} (+${_peso(e.value)})';
-                        return chip(
-                          label: label,
-                          selected: _selectedCase == e.key,
-                          onTap: () => update(() => _selectedCase = e.key),
-                        );
-                      }).toList(),
-                    ),
-                  ],
+                divider,
+              ],
+              // Size options, only when the seller defined more than one.
+              if (_sizeOptions.length > 1) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      sectionTitle('Size', _selectedSize ?? ''),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: _sizeOptions
+                            .map((size) => chip(
+                                  label: size,
+                                  selected: _selectedSize == size,
+                                  onTap: () => update(() {
+                                    _selectedSize = size;
+                                    if (_qty > _maxQty) _qty = _maxQty;
+                                  }),
+                                ))
+                            .toList(),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              divider,
+                divider,
+              ],
               // quantity
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 16),
@@ -527,10 +953,10 @@ class _MockupProductDetailsScreenState
                   Navigator.of(sheetCtx).pop();
                   switch (mode) {
                     case _SheetMode.cart:
-                      _addToCart();
+                      unawaited(_addToCart());
                       break;
                     case _SheetMode.buy:
-                      _buyNow();
+                      unawaited(_buyNow());
                       break;
                     case _SheetMode.select:
                       break;
@@ -571,6 +997,37 @@ class _MockupProductDetailsScreenState
   // ----------------------------------------------------------
   @override
   Widget build(BuildContext context) {
+    if (_loading) {
+      return Scaffold(
+        backgroundColor: _T.surface,
+        bottomNavigationBar: const BuyerNavBar(),
+        body: Center(
+          child: CircularProgressIndicator(color: _T.secondary),
+        ),
+      );
+    }
+    if (_error != null) {
+      return Scaffold(
+        backgroundColor: _T.surface,
+        bottomNavigationBar: const BuyerNavBar(),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.error_outline,
+                    size: 40, color: _T.error),
+                const SizedBox(height: 12),
+                Text(_error!,
+                    textAlign: TextAlign.center,
+                    style: _body(14, color: _T.onSurfaceVariant)),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       bottomNavigationBar: const BuyerNavBar(),
       backgroundColor: _T.surface,
@@ -589,8 +1046,8 @@ class _MockupProductDetailsScreenState
                 centerTitle: true,
                 shadowColor: _T.shadow,
                 title: Text(
-                  (widget.product?['store'] is Map
-                          ? (widget.product?['store']['name'] ?? 'NUVORA Store')
+                  (_product?['store'] is Map
+                          ? (_product?['store']['name'] ?? 'NUVORA Store')
                               .toString()
                               .toUpperCase()
                           : 'TECHZONE PH'),
@@ -628,7 +1085,7 @@ class _MockupProductDetailsScreenState
                     children: [
                       // Category
                       Text(
-                        'AUDIO • EARBUDS',
+                        _categoryLabel,
                         style: _body(11,
                             w: FontWeight.w700,
                             color: _T.secondary,
@@ -637,7 +1094,7 @@ class _MockupProductDetailsScreenState
                       const SizedBox(height: 12),
                       // Product name
                       Text(
-                        (widget.product?['name']?.toString() ??
+                        (_product?['name']?.toString() ??
                             'Wireless Earbuds Pro – Active Noise Cancellation, 30-hr Battery'),
                         style: _headline(24),
                       ),
@@ -673,7 +1130,14 @@ class _MockupProductDetailsScreenState
                             Text('Description', style: _headline(18)),
                             const SizedBox(height: 10),
                             Text(
-                              'Experience premium sound quality with the Wireless Earbuds Pro. Featuring active noise cancellation, crystal-clear audio drivers, and up to 30 hours of battery life with the charging case. IPX5 water resistant, touch controls, and instant pairing with any Bluetooth device.\n\n• Active Noise Cancellation\n• 30-hour total battery life\n• IPX5 water resistance\n• Wireless charging case\n• Touch controls',
+                              ((_product?['description'] ?? '')
+                                      .toString()
+                                      .trim()
+                                      .isEmpty)
+                                  ? 'No description has been added for this product yet.'
+                                  : (_product!['description'])
+                                      .toString()
+                                      .trim(),
                               style: _body(14, height: 1.6),
                             ),
                           ],
@@ -684,6 +1148,24 @@ class _MockupProductDetailsScreenState
                       Text('Reviews', style: _headline(18)),
                       const SizedBox(height: 12),
                       _buildReviewSnippet(),
+                      // "You may also like" (after Reviews)
+                      if (_related.isNotEmpty) ...[
+                        const SizedBox(height: 28),
+                        Text('You may also like',
+                            style: _headline(18)),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 168,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: _related.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(width: 10),
+                            itemBuilder: (_, i) =>
+                                _relatedProductCard(_related[i]),
+                          ),
+                        ),
+                      ],
                       // Bottom CTA padding
                       const SizedBox(height: 110),
                     ],
@@ -748,38 +1230,57 @@ class _MockupProductDetailsScreenState
                     const SizedBox(width: 10),
                     // Add to cart (ghost pill) -> opens sheet
                     Expanded(
-                      child: GestureDetector(
-                        onTap: () => _openVariantSheet(_SheetMode.cart),
-                        child: Container(
-                          height: 48,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF4F6F4),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: _T.primaryContainer),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _addedToCart
-                                    ? Icons.check_rounded
-                                    : Icons.shopping_bag_outlined,
-                                size: 18,
-                                color: _T.primaryContainer,
-                              ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  _addedToCart ? 'Added ✓' : 'Add to Cart',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: _body(14,
-                                      w: FontWeight.w600,
+                      child: Semantics(
+                        button: true,
+                        label: _addingToCart
+                            ? 'Adding to cart'
+                            : 'Add to Cart',
+                        child: GestureDetector(
+                          onTap: _addingToCart
+                              ? null
+                              : () => _openVariantSheet(_SheetMode.cart),
+                          child: Container(
+                            height: 48,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF4F6F4),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: _T.primaryContainer),
+                            ),
+                            child: _addingToCart
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
                                       color: _T.primaryContainer,
-                                      letterSpacing: 0.2),
-                                ),
-                              ),
-                            ],
+                                    ),
+                                  )
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        _addedToCart
+                                            ? Icons.check_rounded
+                                            : Icons.shopping_bag_outlined,
+                                        size: 18,
+                                        color: _T.primaryContainer,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          _addedToCart
+                                              ? 'Added ✓'
+                                              : 'Add to Cart',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: _body(14,
+                                              w: FontWeight.w600,
+                                              color: _T.primaryContainer,
+                                              letterSpacing: 0.2),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                           ),
                         ),
                       ),
@@ -787,29 +1288,44 @@ class _MockupProductDetailsScreenState
                     const SizedBox(width: 10),
                     // Buy now (primary pill) -> opens sheet
                     Expanded(
-                      child: GestureDetector(
-                        onTap: () => _openVariantSheet(_SheetMode.buy),
-                        child: Container(
-                          height: 48,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: _T.primaryContainer,
-                            borderRadius: BorderRadius.circular(999),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x40173628),
-                                blurRadius: 16,
-                                spreadRadius: -2,
-                                offset: Offset(0, 4),
-                              ),
-                            ],
-                          ),
-                          child: Text(
-                            'Buy Now',
-                            style: _body(14,
-                                w: FontWeight.w600,
-                                color: Colors.white,
-                                letterSpacing: 0.2),
+                      child: Semantics(
+                        button: true,
+                        label: _buyingNow ? 'Opening checkout' : 'Buy Now',
+                        child: GestureDetector(
+                          onTap: _buyingNow
+                              ? null
+                              : () => _openVariantSheet(_SheetMode.buy),
+                          child: Container(
+                            height: 48,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: _T.primaryContainer,
+                              borderRadius: BorderRadius.circular(999),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x40173628),
+                                  blurRadius: 16,
+                                  spreadRadius: -2,
+                                  offset: Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: _buyingNow
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : Text(
+                                    'Buy Now',
+                                    style: _body(14,
+                                        w: FontWeight.w600,
+                                        color: Colors.white,
+                                        letterSpacing: 0.2),
+                                  ),
                           ),
                         ),
                       ),
@@ -862,105 +1378,179 @@ class _MockupProductDetailsScreenState
   // GALLERY
   // ----------------------------------------------------------
   Widget _buildGallery() {
-    return AspectRatio(
-      aspectRatio: 1,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Main image placeholder
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 300),
-            color: Color.alphaBlend(
-              _imageColors[_imageIndex].withAlpha(36),
-              _T.card,
-            ),
-            child: Center(
-              child: Icon(
-                Icons.headphones_rounded,
-                size: 120,
-                color: _imageColors[_imageIndex],
-              ),
-            ),
-          ),
-          // Floating badge (top-left)
-          Positioned(
-            top: 16,
-            left: 16,
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: _T.featuredBadge,
-                borderRadius: BorderRadius.circular(999),
-                boxShadow: const [
-                  BoxShadow(
-                    color: _T.shadow,
-                    blurRadius: 4,
-                    offset: Offset(0, 1),
-                  ),
-                ],
-              ),
-              child: Text(
-                'HOT',
-                style: _body(11,
-                    w: FontWeight.w700,
-                    color: _T.tertiary,
-                    letterSpacing: 0.9),
-              ),
-            ),
-          ),
-          // Counter pill + dots (bottom)
-          Positioned(
-            bottom: 12,
-            left: 0,
-            right: 0,
-            child: Column(
-              children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: _T.primary.withOpacity(0.75),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    '${_imageIndex + 1} / ${_imageColors.length}',
-                    style: _body(11,
-                        w: FontWeight.w600,
-                        color: _T.surface,
-                        letterSpacing: 0.6),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: List.generate(_imageColors.length, (i) {
-                    final active = _imageIndex == i;
-                    return GestureDetector(
-                      onTap: () => _selectVariant(_variants[i]),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        margin: const EdgeInsets.symmetric(horizontal: 4),
-                        width: active ? 10 : 7,
-                        height: active ? 10 : 7,
-                        decoration: BoxDecoration(
-                          color: active
-                              ? _T.primary
-                              : Colors.white.withOpacity(0.7),
-                          shape: BoxShape.circle,
-                          border: active
-                              ? Border.all(color: Colors.white, width: 2)
-                              : null,
+    final count = _images.length;
+    final name = (_product?['name'] ?? 'Product').toString();
+    final featured = _product?['featured'] == true;
+
+    return Column(
+      children: [
+        AspectRatio(
+          aspectRatio: 1,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Square stage. `contain` keeps the whole product visible, the
+              // same way the website's product photo is never cropped.
+              ColoredBox(
+                color: _T.containerLow,
+                child: count == 0
+                    ? BuyerProductImage(
+                        url: null,
+                        label: name,
+                        iconSize: 96,
+                        backgroundColor: _T.containerLow,
+                        placeholderColor: _T.outlineVariant,
+                        showProgress: false,
+                      )
+                    : PageView.builder(
+                        controller: _galleryCtrl,
+                        itemCount: count,
+                        onPageChanged: _onGalleryPage,
+                        itemBuilder: (context, index) => GestureDetector(
+                          onTap: _openImageViewer,
+                          child: BuyerProductImage(
+                            url: _images[index].url,
+                            label: name,
+                            fit: BoxFit.contain,
+                            iconSize: 64,
+                            backgroundColor: _T.containerLow,
+                            placeholderColor: _T.outlineVariant,
+                            cacheWidth: 1200,
+                          ),
                         ),
                       ),
-                    );
-                  }),
+              ),
+              if (featured)
+                Positioned(
+                  top: 16,
+                  left: 16,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _T.featuredBadge,
+                      borderRadius: BorderRadius.circular(999),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: _T.shadow,
+                          blurRadius: 4,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      'FEATURED',
+                      style: _body(11,
+                          w: FontWeight.w700,
+                          color: _T.tertiary,
+                          letterSpacing: 0.9),
+                    ),
+                  ),
                 ),
-              ],
+              if (count > 1)
+                Positioned(
+                  bottom: 12,
+                  left: 0,
+                  right: 0,
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: _T.primary.withOpacity(0.75),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${_imageIndex + 1} / $count',
+                          style: _body(11,
+                              w: FontWeight.w600,
+                              color: _T.surface,
+                              letterSpacing: 0.6),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: List.generate(count, (i) {
+                          final active = _imageIndex == i;
+                          return GestureDetector(
+                            onTap: () => _galleryGoTo(i),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
+                              margin:
+                                  const EdgeInsets.symmetric(horizontal: 3),
+                              width: active ? 9 : 6,
+                              height: active ? 9 : 6,
+                              decoration: BoxDecoration(
+                                color: active
+                                    ? _T.primary
+                                    : Colors.white.withOpacity(0.75),
+                                shape: BoxShape.circle,
+                                border: active
+                                    ? Border.all(
+                                        color: Colors.white, width: 2)
+                                    : null,
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        // Real thumbnails, using the server's small derivative when it exists.
+        if (count > 1)
+          Container(
+            height: 70,
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: count,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, i) {
+                final selected = i == _imageIndex;
+                final image = _images[i];
+                return GestureDetector(
+                  onTap: () => _galleryGoTo(i),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    width: 56,
+                    height: 56,
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      color: _T.card,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: selected
+                            ? _T.primary
+                            : _T.outlineVariant.withOpacity(0.5),
+                        width: selected ? 2 : 1,
+                      ),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: BuyerProductImage(
+                        url: image.thumbUrl.isEmpty
+                            ? image.url
+                            : image.thumbUrl,
+                        label: '$name photo ${i + 1}',
+                        iconSize: 18,
+                        backgroundColor: _T.containerLow,
+                        placeholderColor: _T.outlineVariant,
+                        showProgress: false,
+                        cacheWidth: 160,
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -968,6 +1558,14 @@ class _MockupProductDetailsScreenState
   // VARIATION THUMBNAIL STRIP
   // ----------------------------------------------------------
   Widget _buildVariantStrip() {
+    if (_colorOptions.isEmpty && _sizeOptions.length <= 1) {
+      return const SizedBox.shrink();
+    }
+
+    final total = _colorOptions.isNotEmpty
+        ? _colorOptions.length
+        : _sizeOptions.length;
+
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       decoration: BoxDecoration(
@@ -982,7 +1580,7 @@ class _MockupProductDetailsScreenState
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                '${_variants.length} VARIATIONS AVAILABLE',
+                '$total ${total == 1 ? 'OPTION' : 'OPTIONS'} AVAILABLE',
                 style: _body(12,
                     w: FontWeight.w700,
                     color: _T.primary,
@@ -1002,65 +1600,102 @@ class _MockupProductDetailsScreenState
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
-              children: _variants.map((v) {
-                final sel = _selectedVariant == v;
-                final swatch = _variantColors[v]!;
-                final isLight = v == 'White';
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: GestureDetector(
-                    onTap: () => _selectVariant(v),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 150),
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: sel
-                            ? _T.primary.withOpacity(0.05)
-                            : _T.containerLow,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: sel
-                              ? _T.primary
-                              : _T.outlineVariant.withOpacity(0.4),
-                          width: sel ? 2 : 1,
-                        ),
-                      ),
-                      child: Column(
-                        children: [
-                          Container(
-                            width: 56,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              color: swatch,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                  color:
-                                      _T.outlineVariant.withOpacity(0.3)),
-                            ),
-                            child: Icon(Icons.headphones_rounded,
-                                size: 26,
-                                color: isLight
-                                    ? _T.primaryContainer
-                                    : Colors.white),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            v,
-                            style: _body(10,
-                                w: sel ? FontWeight.w700 : FontWeight.w500,
-                                color: sel ? _T.primary : _T.onSurfaceVariant),
-                          ),
-                        ],
-                      ),
+              children: [
+                if (_colorOptions.isNotEmpty)
+                  for (final option in _colorOptions)
+                    _variantChip(
+                      label: (option['name'] ?? 'Default').toString(),
+                      selected: (option['name'] ?? '').toString() ==
+                          _selectedColor,
+                      swatch: _hexColor(option['hex']?.toString()),
+                      onTap: () => _selectColor(
+                          (option['name'] ?? 'Default').toString()),
+                    )
+                else
+                  for (final size in _sizeOptions)
+                    _variantChip(
+                      label: size,
+                      selected: size == _selectedSize,
+                      onTap: () => _selectSize(size),
                     ),
-                  ),
-                );
-              }).toList(),
+              ],
             ),
           ),
         ],
       ),
     );
+  }
+
+  Widget _variantChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    Color? swatch,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: selected
+                ? _T.primary.withOpacity(0.05)
+                : _T.containerLow,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected
+                  ? _T.primary
+                  : _T.outlineVariant.withOpacity(0.4),
+              width: selected ? 2 : 1,
+            ),
+          ),
+          child: Column(
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: swatch ?? _T.card,
+                  borderRadius: BorderRadius.circular(6),
+                  border:
+                      Border.all(color: _T.outlineVariant.withOpacity(0.3)),
+                ),
+                alignment: Alignment.center,
+                child: swatch == null
+                    ? Icon(Icons.straighten_rounded,
+                        size: 22, color: _T.primaryContainer)
+                    : null,
+              ),
+              const SizedBox(height: 4),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 64),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _body(10,
+                      w: selected ? FontWeight.w700 : FontWeight.w500,
+                      color:
+                          selected ? _T.primary : _T.onSurfaceVariant),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Color _hexColor(String? hex) {
+    var value = (hex ?? '').replaceAll('#', '').trim();
+    if (value.length == 3) {
+      value = value.split('').map((c) => '$c$c').join();
+    }
+    if (value.length == 6) value = 'FF$value';
+    final parsed = int.tryParse(value, radix: 16);
+    return parsed == null ? _T.containerHigh : Color(parsed);
   }
 
   // ----------------------------------------------------------
@@ -1084,25 +1719,31 @@ class _MockupProductDetailsScreenState
               children: [
                 Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: const [
-                    Icon(Icons.star_rounded,
-                        size: 18, color: _T.tertiaryFixedDim),
-                    Icon(Icons.star_rounded,
-                        size: 18, color: _T.tertiaryFixedDim),
-                    Icon(Icons.star_rounded,
-                        size: 18, color: _T.tertiaryFixedDim),
-                    Icon(Icons.star_rounded,
-                        size: 18, color: _T.tertiaryFixedDim),
-                    Icon(Icons.star_half_rounded,
-                        size: 18, color: _T.tertiaryFixedDim),
-                  ],
+                  children: List.generate(5, (i) {
+                    final full = _ratingAverage >= i + 1;
+                    final half = !full && _ratingAverage > i;
+                    return Icon(
+                      full
+                          ? Icons.star_rounded
+                          : half
+                              ? Icons.star_half_rounded
+                              : Icons.star_outline_rounded,
+                      size: 18,
+                      color: _T.tertiaryFixedDim,
+                    );
+                  }),
                 ),
-                Text('4.8',
+                Text(
+                    _reviewCount == 0
+                        ? 'No reviews yet'
+                        : _ratingAverage.toStringAsFixed(1),
                     style: _body(12, w: FontWeight.w700, color: _T.primary)),
-                Text('•', style: _body(12, color: _T.outline)),
-                Text('350+ sold',
-                    style: _body(12,
-                        w: FontWeight.w500, color: _T.secondary)),
+                if (_soldCount > 0) ...[
+                  Text('•', style: _body(12, color: _T.outline)),
+                  Text('$_soldCount sold',
+                      style: _body(12,
+                          w: FontWeight.w500, color: _T.secondary)),
+                ],
               ],
             ),
           ),
@@ -1117,7 +1758,7 @@ class _MockupProductDetailsScreenState
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('See All (230)',
+                Text('See All ($_reviewCount)',
                     style: _body(11,
                         w: FontWeight.w700,
                         color: _T.primary,
@@ -1145,36 +1786,39 @@ class _MockupProductDetailsScreenState
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
-                Text(_peso(widget.product?['price'] is num ? (widget.product!['price'] as num).toInt() : _unitPrice),
+                Text(_peso(_unitPrice),
                     style: _body(26,
                         w: FontWeight.w700,
                         color: _T.primary,
                         letterSpacing: -0.3)),
-                const SizedBox(width: 10),
-                Text(
-                  _peso(widget.product?['old_price'] is num ? (widget.product!['old_price'] as num).toInt() : _originalPrice),
-                  style: _body(14, color: _T.outline).copyWith(
-                    decoration: TextDecoration.lineThrough,
+                if (_compareAtPrice > _unitPrice) ...[
+                  const SizedBox(width: 10),
+                  Text(
+                    _peso(_compareAtPrice),
+                    style: _body(14, color: _T.outline).copyWith(
+                      decoration: TextDecoration.lineThrough,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
-          Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: _T.errorContainer,
-              borderRadius: BorderRadius.circular(999),
+          if (_compareAtPrice > _unitPrice)
+            Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: _T.errorContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '${(((_compareAtPrice - _unitPrice) / _compareAtPrice) * 100).round()}% OFF',
+                style: _body(11,
+                    w: FontWeight.w700,
+                    color: _T.onErrorContainer,
+                    letterSpacing: 0.8),
+              ),
             ),
-            child: Text(
-              '48% OFF',
-              style: _body(11,
-                  w: FontWeight.w700,
-                  color: _T.onErrorContainer,
-                  letterSpacing: 0.8),
-            ),
-          ),
         ],
       ),
     );
@@ -1182,6 +1826,10 @@ class _MockupProductDetailsScreenState
 
   // Variations entry row -> opens the bottom sheet
   Widget _buildVariationRow() {
+    if (_colorOptions.isEmpty && _sizeOptions.length <= 1) {
+      return const SizedBox.shrink();
+    }
+
     return GestureDetector(
       onTap: () => _openVariantSheet(_SheetMode.select),
       child: Container(
@@ -1206,16 +1854,18 @@ class _MockupProductDetailsScreenState
                     color: _T.onSurfaceVariant,
                     letterSpacing: 0.8)),
             const SizedBox(width: 12),
-            Container(
-              width: 12,
-              height: 12,
-              decoration: BoxDecoration(
-                color: _variantColors[_selectedVariant],
-                shape: BoxShape.circle,
-                border: Border.all(color: _T.primary.withOpacity(0.2)),
+            if (_selectedColorSwatch != null) ...[
+              Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: _selectedColorSwatch,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: _T.primary.withOpacity(0.2)),
+                ),
               ),
-            ),
-            const SizedBox(width: 6),
+              const SizedBox(width: 6),
+            ],
             Expanded(
               child: Text(
                 _summary,
@@ -1331,11 +1981,19 @@ class _MockupProductDetailsScreenState
   // SELLER
   // ----------------------------------------------------------
   Widget _buildSellerCard() {
+    void openStore() => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => MockupSellerStoreScreen(
+              sellerId: _storeId > 0 ? _storeId : null,
+              storeName: _storeName,
+              fromTab: widget.fromTab,
+            ),
+          ),
+        );
+
     return GestureDetector(
-      onTap: () => Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const MockupSellerStoreScreen()),
-      ),
+      onTap: openStore,
       child: Container(
         decoration: _cardDecoration(),
         padding: const EdgeInsets.all(16),
@@ -1349,8 +2007,13 @@ class _MockupProductDetailsScreenState
                 shape: BoxShape.circle,
                 border: Border.all(color: _T.primary.withOpacity(0.1)),
               ),
-              child: const Icon(Icons.storefront_rounded,
-                  color: _T.primaryContainer),
+              child: Center(
+                child: Text(
+                  (_store?['initials'] ?? 'NS').toString(),
+                  style: _body(14,
+                      w: FontWeight.w700, color: _T.primaryContainer),
+                ),
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1360,34 +2023,42 @@ class _MockupProductDetailsScreenState
                   Row(
                     children: [
                       Flexible(
-                        child: Text('TechZone PH',
+                        child: Text(_storeName,
                             overflow: TextOverflow.ellipsis,
                             style: _body(13,
                                 w: FontWeight.w700, color: _T.primary)),
                       ),
-                      const SizedBox(width: 6),
-                      const Icon(Icons.verified_rounded,
-                          size: 16, color: _T.secondary),
+                      if (_storeVerified) ...[
+                        const SizedBox(width: 6),
+                        const Icon(Icons.verified_rounded,
+                            size: 16, color: _T.secondary),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 3),
                   Row(
                     children: [
-                      const Icon(Icons.star_rounded,
+                      const Icon(Icons.location_on_outlined,
                           size: 14, color: _T.tertiaryFixedDim),
                       const SizedBox(width: 4),
-                      Text('4.9 · 1,240 sales', style: _body(12)),
+                      Expanded(
+                        child: Text(
+                          (((_store?['city'] ?? '') as String? ?? '').trim()
+                                  .isEmpty)
+                              ? 'Ships from the Philippines'
+                              : (_store!['city'] as String).trim(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _body(12),
+                        ),
+                      ),
                     ],
                   ),
                 ],
               ),
             ),
             GestureDetector(
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => const MockupSellerStoreScreen()),
-              ),
+              onTap: openStore,
               child: Container(
                 padding: const EdgeInsets.symmetric(
                     horizontal: 14, vertical: 7),
@@ -1497,6 +2168,349 @@ class _MockupProductDetailsScreenState
           ),
         );
       }).toList(),
+    );
+  }
+
+  void _openRelated(Map<String, dynamic> product) {
+    final id = buyerProductIdOf(product);
+    if (id <= 0) return;
+    openBuyerProduct(context, id, from: widget.fromTab);
+  }
+
+  Widget _relatedProductCard(Map<String, dynamic> product) {
+    final name = product['name']?.toString() ?? 'Product';
+    final image = product['image']?.toString() ?? '';
+    final price = product['price'];
+    final oldPrice = product['old_price'];
+    final stock = (product['stock'] as num?)?.toInt() ?? 0;
+    final sold = _soldOf(product);
+    final storeName = (product['store'] is Map
+            ? (product['store'] as Map)['name']?.toString().trim() ?? ''
+            : null) ??
+        'NUVORA Store';
+    final discount = (product['discount_percent'] as num?)?.toInt() ?? 0;
+
+    return GestureDetector(
+      onTap: () => _openRelated(product),
+      child: Container(
+        width: 150,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: _T.card,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: _T.primary.withValues(alpha: 0.06)),
+          boxShadow: const [
+            BoxShadow(
+              color: _T.shadow,
+              blurRadius: 10,
+              offset: Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Container(
+                      color: _T.containerLow,
+                      child: BuyerProductImage(
+                        url: image,
+                        label: name,
+                        iconSize: 36,
+                        backgroundColor: _T.containerLow,
+                        placeholderColor: _T.outlineVariant,
+                      ),
+                    ),
+                  ),
+                  if (stock <= 0)
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: _T.primary,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          'SOLD OUT',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.4,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (discount > 0)
+                    Positioned(
+                      top: 0,
+                      right: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 5, vertical: 4),
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFFDE8B3),
+                          borderRadius: BorderRadius.vertical(
+                              bottom: Radius.circular(4)),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '$discount%',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w800,
+                                color: _T.primary,
+                                height: 1.1,
+                              ),
+                            ),
+                            Text(
+                              'OFF',
+                              style: TextStyle(
+                                fontSize: 7,
+                                fontWeight: FontWeight.w800,
+                                color: _T.primary,
+                                height: 1.1,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          storeName.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.6,
+                            color: _T.secondary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            height: 1.2,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                price is num ? _peso(price.toInt()) : '',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.2,
+                                  color: _T.secondary,
+                                ),
+                              ),
+                            ),
+                            if (oldPrice is num &&
+                                price is num &&
+                                oldPrice > price) ...
+                              [
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    _peso(oldPrice.toInt()),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      color: _T.outline,
+                                    ).copyWith(
+                                      decoration: TextDecoration.lineThrough,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                          ],
+                        ),
+                        if (sold > 0) ...
+                          [
+                            const SizedBox(height: 2),
+                            Text(
+                              _soldShort(sold),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 9,
+                                color: _T.outline,
+                                height: 1.1,
+                              ),
+                            ),
+                          ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  int _soldOf(Map<String, dynamic> product) {
+    final raw = product['sold_count'] ?? product['sold'];
+    return raw is num ? raw.toInt() : 0;
+  }
+
+  String _soldShort(int sold) {
+    if (sold <= 0) return '';
+    if (sold >= 1000) {
+      final k = sold / 1000;
+      return '${k.toStringAsFixed(1)}k pcs sold';
+    }
+    return '$sold pcs sold';
+  }
+}
+
+/// One photo of the product, with the small derivative the server may have
+/// generated and the colour the seller tagged it with (if any).
+class _GalleryImage {
+  const _GalleryImage({
+    required this.url,
+    required this.thumbUrl,
+    required this.color,
+  });
+
+  final String url;
+  final String thumbUrl;
+  final String color;
+}
+
+/// Full-screen viewer: swipe between the same photos, pinch (or double-tap)
+/// to zoom, and the platform back gesture closes it.
+class _ProductImageViewer extends StatefulWidget {
+  const _ProductImageViewer({
+    required this.images,
+    required this.initialIndex,
+    required this.label,
+  });
+
+  final List<String?> images;
+  final int initialIndex;
+  final String label;
+
+  @override
+  State<_ProductImageViewer> createState() => _ProductImageViewerState();
+}
+
+class _ProductImageViewerState extends State<_ProductImageViewer> {
+  late final PageController _controller;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _index = widget.initialIndex.clamp(0, widget.images.length - 1);
+    _controller = PageController(initialPage: _index);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          PageView.builder(
+            controller: _controller,
+            itemCount: widget.images.length,
+            onPageChanged: (index) => setState(() => _index = index),
+            itemBuilder: (context, index) => InteractiveViewer(
+              minScale: 1,
+              maxScale: 4,
+              child: Center(
+                child: BuyerProductImage(
+                  url: widget.images[index],
+                  label: '${widget.label} photo ${index + 1}',
+                  fit: BoxFit.contain,
+                  iconSize: 64,
+                  backgroundColor: Colors.black,
+                  placeholderColor: Colors.white38,
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    tooltip: 'Close',
+                  ),
+                  const Spacer(),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.55),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${_index + 1} / ${widget.images.length}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -6,8 +6,23 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/api/rider_api.dart';
+import '../../core/data/buyer_contact.dart';
+import '../../core/data/delivery_attempts.dart';
+import '../../core/data/delivery_handover.dart';
+import '../../core/data/phone_launcher.dart';
+import '../../core/data/rider_session.dart';
 import '../../core/data/rider_work.dart';
+import '../../core/maps/live_location.dart';
+import '../../core/maps/route_service.dart';
+import '../../core/maps/navigation_launcher.dart';
+import '../../core/maps/place_geocoder.dart';
+import '../../core/maps/route_plan.dart';
 import '../scanner/parcel_scanner_screen.dart';
+import 'delivery_attempt_widgets.dart';
+import 'failed_attempt_sheet.dart';
+import 'delivery_handover_screen.dart';
+import 'hub_dropoff_screen.dart';
+import 'out_for_delivery_screen.dart';
 import 'route_map_screen.dart';
 
 const double _radius = 16;
@@ -68,11 +83,63 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
   XFile? _photo;
   String? _photoError;
   bool _busy = false;
+  bool _returning = false;
+
+  /// SKU, dimensions and handling the pickup screen reads for this parcel.
+  ParcelExtras? _extras;
+
+  /// The real driving route to the seller, when it can be measured.
+  RoutePath? _pickupRoute;
 
   @override
   void initState() {
     super.initState();
     _parcel = widget.parcel;
+
+    if (_parcel.stage == RiderStage.readyForPickup) {
+      _loadPickupExtras();
+      _measurePickupRoute();
+    }
+  }
+
+  /// Package detail for Phase 1. A failure simply hides the extra rows.
+  Future<void> _loadPickupExtras() async {
+    final extras = await DeliveryFlowStore.instance.extras(_parcel.tracking);
+    if (!mounted || extras == null) return;
+    setState(() => _extras = extras);
+  }
+
+  /// Distance and ETA to the seller, calculated from the rider's own position
+  /// and the seller's real address. Nothing is shown when it cannot be done.
+  Future<void> _measurePickupRoute() async {
+    final destination = sellerDestination(_parcel);
+    if (destination.trimmedAddress.isEmpty && !destination.hasCoordinates) {
+      return;
+    }
+
+    try {
+      final location = await RiderLocationService.instance.current();
+      final from = location.point;
+      if (from == null || !mounted) return;
+
+      final to = await PlaceGeocoder.instance.resolve(destination);
+      if (to == null || !mounted) return;
+
+      final route = await RouteService.instance.drivingRoute(from: from, to: to);
+      if (!mounted) return;
+      setState(() => _pickupRoute = route);
+    } catch (_) {
+      // A route that cannot be measured hides the row.
+    }
+  }
+
+  String? get _pickupDistanceLabel {
+    final route = _pickupRoute;
+    if (route == null) return null;
+
+    final km = route.distanceMeters / 1000;
+    final minutes = (route.durationSeconds / 60).ceil();
+    return '${km.toStringAsFixed(1)} km · ~$minutes min';
   }
 
   @override
@@ -100,6 +167,68 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
     }
   }
 
+  /// Phase 1: the seller's own number, handed to the phone's dialer.
+  Future<void> _callSeller() async {
+    final opened = await PhoneLauncher.call(_parcel.contact);
+    if (!opened && mounted) _snack('Could not open the phone app.');
+  }
+
+  /// Phase 1: the seller note, opened in the phone's message app.
+  Future<void> _chatSeller() async {
+    final message = sellerPickupMessage(
+      trackingNumber: _parcel.tracking,
+      riderName: RiderSession.instance.name,
+    );
+
+    final opened = await PhoneLauncher.message(
+      rawNumber: _parcel.contact,
+      message: message,
+    );
+    if (!opened && mounted) _showMessageFallback(message);
+  }
+
+  /// Shown when the phone has no message app, so the note is still usable.
+  Future<void> _showMessageFallback(String text) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'Message',
+          style: TextStyle(
+            color: _Palette.ink,
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        content: SingleChildScrollView(
+          child: SelectableText(
+            text,
+            style: const TextStyle(fontSize: 12.5, height: 1.45),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: text));
+              Navigator.pop(dialogContext);
+              _snack('Message copied.');
+            },
+            child: const Text('Copy'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// True when the seller number can be cleaned into something usable.
+  bool get _sellerReachable => cleanPhoneNumber(_parcel.contact) != null;
+
   Future<void> _openMap() async {
     final query = Uri.encodeComponent(_parcel.address);
     final uri = Uri.parse(
@@ -111,7 +240,35 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
     }
   }
 
+  /// Turn-by-turn directions to the side of the order the status points at:
+  /// the seller before pickup, the buyer after it.
+  Future<void> _navigate() async {
+    final plan = getDestinationByStatus(_parcel);
+    if (!plan.hasDestination) {
+      _snack(plan.message);
+      return;
+    }
+
+    final destination = plan.destination!;
+    final point = await PlaceGeocoder.instance.resolve(destination);
+    if (!mounted) return;
+
+    final opened = await NavigationLauncher.startNavigation(
+      destination,
+      point: point,
+    );
+    if (!opened && mounted) {
+      _snack('Could not open your maps app. Check that a maps app is installed.');
+    }
+  }
+
   void _openRoute() {
+    final plan = getDestinationByStatus(_parcel);
+    if (!plan.hasDestination) {
+      _snack(plan.message);
+      return;
+    }
+
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => RouteMapScreen(parcel: _parcel)),
@@ -213,6 +370,8 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
     );
     if (!mounted || scanned == null) return;
 
+    final deliveredOnAttempt = getAttemptState(_parcel).nextNumber;
+
     setState(() => _busy = true);
     try {
       await RiderWorkStore.instance.completeScan(
@@ -233,20 +392,35 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
       });
 
       if (type == 'delivered') {
+        await DeliveryAttemptStore.instance.recordDelivered(_parcel);
+        if (!mounted) return;
         _snack(
-          'Delivered. The buyer, the seller and your Station Hub now show this '
-          'parcel as delivered.',
+          'Delivered on attempt $deliveredOnAttempt. The buyer, the seller and '
+          'your Station Hub now show this parcel as delivered.',
         );
         Navigator.pop(context);
         return;
       }
 
+      // Tell the seller their parcel was collected. This only writes their
+      // notification; a failure here can never undo the scan above.
+      if (type == 'pickup') {
+        await RiderApi.instance.sellerPickupNotice(_parcel.tracking);
+      }
+
+      if (!mounted) return;
       final updated = RiderWorkStore.instance.find(_parcel.tracking);
 
       if (updated == null) {
         // The parcel is now at the hub (or with the next hub) and no longer
-        // this rider's task, so there is nothing left on this page.
-        _snack('Scan saved. The parcel is no longer assigned to you.');
+        // this rider's task, so there is nothing left on this page. Phase 3
+        // only opens once the hub dispatches it to a rider.
+        _snack(
+          type == 'origin_arrival'
+              ? 'Dropped at the hub. Awaiting hub dispatch — Phase 3 opens '
+                    'when the hub sends it out for delivery.'
+              : 'Scan saved. The parcel is no longer assigned to you.',
+        );
         Navigator.pop(context);
         return;
       }
@@ -261,6 +435,64 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
       }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Pulls a fresh copy of this parcel from the rider's Station Hub.
+  Future<void> _reloadParcel() async {
+    await RiderWorkStore.instance.refreshParcels();
+    final updated = RiderWorkStore.instance.find(_parcel.tracking);
+    if (!mounted || updated == null) return;
+    setState(() => _parcel = updated);
+  }
+
+  /// The same reload, reporting to the out-for-delivery screen when it fails
+  /// or when the parcel is no longer this rider's task.
+  Future<String?> _refreshOutForDelivery() async {
+    await RiderWorkStore.instance.refreshParcels();
+    if (!mounted) return null;
+
+    final updated = RiderWorkStore.instance.find(_parcel.tracking);
+    if (updated == null) {
+      return RiderWorkStore.instance.error ??
+          'This parcel is no longer assigned to you. It may have been handed '
+              'over or returned to your Station Hub.';
+    }
+
+    setState(() => _parcel = updated);
+    return null;
+  }
+
+  /// "Arrived at Buyer Location": opens Phase 4, where the cash, the photo and
+  /// the signature are recorded in one request.
+  ///
+  /// The handover itself still completes through the existing delivered status
+  /// and the same order history, notifications and COD ledger as before.
+  Future<void> _arrivedAtBuyer() async {
+    if (_busy) return;
+    final parcel = _parcel;
+
+    final completed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DeliveryHandoverScreen(
+          parcel: parcel,
+          onIssue: _startFailedAttempt,
+          onReschedule: _reschedule,
+          onCompleted: () {
+            DeliveryAttemptStore.instance.recordDelivered(parcel);
+          },
+        ),
+      ),
+    );
+    if (!mounted) return;
+
+    if (completed == true) {
+      _snack(
+        'Delivered. The buyer, the seller and your Station Hub now show this '
+        'parcel as delivered.',
+      );
+      Navigator.pop(context);
     }
   }
 
@@ -319,26 +551,122 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
     }
   }
 
-  Future<void> _reportIssue() async {
-    final reason = await showModalBottomSheet<String>(
+  // ── Failed delivery attempts ──────────────────────────────────────────────
+
+  /// Opens the checklist for the next failed attempt. The attempt number and
+  /// the 3-attempt limit both come from [getAttemptState].
+  Future<void> _startFailedAttempt() async {
+    final attempt = getAttemptState(_parcel);
+    final blocked = attempt.blockedMessage;
+    if (blocked != null) {
+      _snack(blocked);
+      return;
+    }
+
+    final result = await showModalBottomSheet<AttemptSubmitResult>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => const _IssueSheet(),
+      builder: (_) => FailedAttemptSheet(
+        parcel: _parcel,
+        attemptNumber: attempt.nextNumber,
+        onSubmit: _submitFailedAttempt,
+      ),
     );
-    if (reason == null || !mounted) return;
+    if (!mounted || result == null) return;
+
+    final updated = RiderWorkStore.instance.find(_parcel.tracking);
+    if (updated != null) setState(() => _parcel = updated);
+    setState(() {});
+    _snack(result.message);
+  }
+
+  /// Saves one failed attempt through the existing rider API, then books the
+  /// next attempt for tomorrow. Nothing new is written to the backend.
+  Future<AttemptSubmitResult> _submitFailedAttempt(
+    FailedAttemptDraft draft,
+  ) async {
+    final before = getAttemptState(_parcel);
+    if (before.locked) {
+      throw RiderApiException(
+        before.blockedMessage ?? 'This parcel cannot be attempted again.',
+      );
+    }
+    if (!before.canAttemptNow) {
+      throw RiderApiException(
+        before.blockedMessage ?? 'You already used today\'s attempt.',
+      );
+    }
+
+    // Existing endpoint: marks the delivery failed, opens a Station Hub
+    // exception and notifies the buyer with the same bell the app already uses.
+    await RiderApi.instance.reportFailure(_parcel.id, draft.reason);
+
+    await DeliveryAttemptStore.instance.recordAttempt(
+      _parcel,
+      DeliveryAttemptRecord(
+        number: draft.number,
+        at: draft.at,
+        reason: draft.reason,
+        note: draft.note,
+        photoPath: draft.photoPath,
+        latitude: draft.latitude,
+        longitude: draft.longitude,
+        arrived: draft.arrived,
+        called: draft.called,
+        messaged: draft.messaged,
+        waited: draft.waited,
+        waitedSeconds: draft.waitedSeconds,
+      ),
+    );
+
+    final after = getAttemptState(_parcel);
+
+    // Attempts 1 and 2 go back into the queue for the next day. The 3rd failed
+    // attempt (or a refusal) leaves the parcel locked for the seller instead.
+    if (!after.locked) {
+      try {
+        await RiderApi.instance.rescheduleDelivery(_parcel.id);
+      } catch (_) {
+        // The attempt is already recorded; the Station Hub can reschedule it.
+      }
+    }
+
+    await RiderWorkStore.instance.refresh();
+
+    final next = after.nextAttemptDate;
+    final message = after.locked
+        ? (after.refused
+              ? 'Refused by buyer - Return to Seller. The buyer and your Station '
+                    'Hub have been notified.'
+              : 'Failed after ${after.used} attempts - Return to Seller. The '
+                    'buyer and your Station Hub have been notified.')
+        : '${after.failedLabel}. The next attempt is '
+              '${next == null ? 'tomorrow' : phDateLabel(next)}. The buyer has '
+              'been notified.';
+
+    return AttemptSubmitResult(
+      attemptNumber: draft.number,
+      message: message,
+      locked: after.locked,
+      returnedToSeller: after.returnedToSeller,
+    );
+  }
+
+  /// The rider handed the locked parcel back for the seller.
+  Future<void> _markReturnedToSeller() async {
+    if (_returning) return;
+    setState(() => _returning = true);
 
     try {
-      await RiderWorkStore.instance.markFailed(_parcel, reason);
-      final updated = RiderWorkStore.instance.find(_parcel.tracking);
+      await DeliveryAttemptStore.instance.markReturnedToSeller(_parcel);
       if (!mounted) return;
-      if (updated != null) setState(() => _parcel = updated);
-      _snack('Issue sent to your Station Hub. The parcel is marked as failed.');
-    } on RiderApiException catch (error) {
-      if (mounted) _snack(error.message);
-    } catch (_) {
-      if (mounted) {
-        _snack('Could not report the issue. Check your connection and retry.');
-      }
+      setState(() {});
+      _snack(
+        'Marked as returned to seller. Hand the parcel to your Station Hub.',
+      );
+    } finally {
+      if (mounted) setState(() => _returning = false);
     }
   }
 
@@ -352,6 +680,39 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
     final stage = _parcel.stage;
     final scanType = riderScanTypeFor(_parcel);
     final failed = stage == RiderStage.deliveryFailed;
+    final attempt = getAttemptState(_parcel);
+    final tracksAttempts = _parcel.assignment == 'delivery';
+
+    // Pickup from the seller has its own redesigned layout.
+    if (stage == RiderStage.readyForPickup) {
+      return _buildPickupScreen(scanType);
+    }
+
+    // Phase 2 — the parcel is with the rider and must be handed to the hub.
+    // It reuses _scan, so the scanner and the drop-off scan are the existing
+    // ones and no other stage is affected.
+    if (stage == RiderStage.onTheWayToHub) {
+      return HubDropoffScreen(
+        parcel: _parcel,
+        busy: _busy,
+        onScan: _scan,
+        onRefresh: _reloadParcel,
+      );
+    }
+
+    // Phase 3 — the rider is on the way to the buyer. It reuses the existing
+    // delivered and failed-attempt actions owned by this page, so no other
+    // stage or endpoint changes.
+    if (stage == RiderStage.onTheWayToBuyer) {
+      return OutForDeliveryScreen(
+        parcel: _parcel,
+        busy: _busy,
+        onArrived: _arrivedAtBuyer,
+        onUnreachable: _startFailedAttempt,
+        onRefresh: _refreshOutForDelivery,
+        onOpenRoute: _openRoute,
+      );
+    }
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -361,12 +722,16 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildHeader(stage),
+              _buildHeader(stage, attempt),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (tracksAttempts) ...[
+                      AttemptProgressCard(state: attempt),
+                      const SizedBox(height: 16),
+                    ],
                     if (_parcel.isCod) ...[
                       _buildCashCard(),
                       const SizedBox(height: 16),
@@ -386,7 +751,19 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                       const SizedBox(height: 22),
                     ],
                     _buildStageSteps(stage),
-                    if (failed) ...[
+                    if (tracksAttempts && attempt.locked) ...[
+                      const SizedBox(height: 20),
+                      AttemptResultCard(
+                        state: attempt,
+                        busy: _returning,
+                        onMarkReturned: _markReturnedToSeller,
+                      ),
+                    ],
+                    if (tracksAttempts && attempt.records.isNotEmpty) ...[
+                      const SizedBox(height: 22),
+                      AttemptHistorySection(state: attempt),
+                    ],
+                    if (failed && !attempt.locked) ...[
                       const SizedBox(height: 20),
                       FilledButton.icon(
                         onPressed: _reschedule,
@@ -408,12 +785,12 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                     ],
                     // A failed delivery is reported against the delivery the
                     // Station Hub queued; pickups have no delivery row yet.
-                    if (!failed && _parcel.assignment == 'delivery') ...[
+                    if (!failed && tracksAttempts && !attempt.locked) ...[
                       const SizedBox(height: 8),
                       Align(
                         alignment: Alignment.centerLeft,
                         child: TextButton.icon(
-                          onPressed: _busy ? null : _reportIssue,
+                          onPressed: _busy ? null : _startFailedAttempt,
                           style: TextButton.styleFrom(
                             foregroundColor: _Palette.error,
                             textStyle: const TextStyle(
@@ -421,9 +798,23 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                             ),
                           ),
                           icon: const Icon(Icons.report_problem_outlined),
-                          label: const Text('Report an issue'),
+                          label: Text(
+                            attempt.attemptedToday
+                                ? 'Attempt logged today'
+                                : 'Attempt failed',
+                          ),
                         ),
                       ),
+                      if (attempt.attemptedToday &&
+                          attempt.blockedMessage != null)
+                        Text(
+                          attempt.blockedMessage!,
+                          style: const TextStyle(
+                            color: _Palette.outline,
+                            fontSize: 11.5,
+                            height: 1.35,
+                          ),
+                        ),
                     ],
                   ],
                 ),
@@ -431,7 +822,7 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
             ],
           ),
         ),
-        bottomNavigationBar: scanType == null
+        bottomNavigationBar: scanType == null || attempt.locked
             ? null
             : _buildBottomBar(scanType),
       ),
@@ -439,7 +830,7 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
   }
 
   // ── Deep forest header ────────────────────────────────────────────────────
-  Widget _buildHeader(RiderStage stage) {
+  Widget _buildHeader(RiderStage stage, DeliveryAttemptState attempt) {
     final topInset = MediaQuery.of(context).padding.top;
     final style = _stageStyle(stage);
 
@@ -586,6 +977,10 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                           ),
                         ],
                       ),
+                      if (_parcel.assignment == 'delivery') ...[
+                        const SizedBox(height: 12),
+                        AttemptProgress(state: attempt, onDark: true),
+                      ],
                     ],
                   ),
                 ),
@@ -795,6 +1190,10 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
 
   // ── Route: pickup point → drop-off ────────────────────────────────────────
   Widget _buildRouteSection() {
+    // The status decides the destination; the rider never picks one.
+    final plan = getDestinationByStatus(_parcel);
+    final routeReady = plan.hasDestination;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -828,7 +1227,7 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _openRoute,
+                      onPressed: routeReady ? _openRoute : null,
                       style: OutlinedButton.styleFrom(
                         foregroundColor: _Palette.ink,
                         backgroundColor: _Palette.surfaceLow,
@@ -853,7 +1252,7 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: _openMap,
+                      onPressed: routeReady ? _navigate : null,
                       style: FilledButton.styleFrom(
                         backgroundColor: _Palette.secondary,
                         foregroundColor: Colors.white,
@@ -872,6 +1271,30 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
                   ),
                 ],
               ),
+              if (!routeReady) ...[
+                const SizedBox(height: 10),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.info_outline_rounded,
+                      size: 16,
+                      color: _Palette.outline,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        plan.message,
+                        style: const TextStyle(
+                          color: _Palette.inkVariant,
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -1192,6 +1615,899 @@ class _DeliveryDetailScreenState extends State<DeliveryDetailScreen> {
     );
   }
 
+  // ===========================================================================
+  // Pickup from seller: redesigned layout (stitch "Pickup from Seller").
+  // Uses the same handlers as before (_scan, _openRoute, Navigator.pop).
+  // ===========================================================================
+
+  Widget _buildPickupScreen(String? scanType) {
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: _Palette.background,
+        body: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildPickupHeader(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildWaybillCard(),
+                    const SizedBox(height: 16),
+                    _buildPickupAddressCard(),
+                    const SizedBox(height: 16),
+                    _buildPickupParcelCard(),
+                    const SizedBox(height: 16),
+                    _buildPickupProgress(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        bottomNavigationBar: scanType == null
+            ? null
+            : _buildPickupDock(scanType),
+      ),
+    );
+  }
+
+  BoxDecoration _pickupCardDecoration() => BoxDecoration(
+    color: Colors.white,
+    borderRadius: BorderRadius.circular(20),
+    border: Border.all(color: _Palette.border),
+    boxShadow: const [
+      BoxShadow(color: Color(0x0D143224), blurRadius: 16, offset: Offset(0, 4)),
+    ],
+  );
+
+  Widget _pickupCircleButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: Colors.white.withAlpha(26),
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: SizedBox(
+              width: 40,
+              height: 40,
+              child: Icon(icon, color: Colors.white, size: 20),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPickupHeader() {
+    final topInset = MediaQuery.of(context).padding.top;
+
+    const radius = BorderRadius.only(
+      bottomLeft: Radius.circular(32),
+      bottomRight: Radius.circular(32),
+    );
+
+    return Container(
+      width: double.infinity,
+      clipBehavior: Clip.antiAlias,
+      decoration: const BoxDecoration(
+        borderRadius: radius,
+        color: _Palette.forest,
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x2E143224),
+            blurRadius: 30,
+            offset: Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Stack(
+        children: [
+          const Positioned(
+            right: -48,
+            top: -48,
+            child: _Ring(size: 192, alpha: 13),
+          ),
+          const Positioned(
+            right: -16,
+            top: -16,
+            child: _Ring(size: 128, alpha: 26),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(16, topInset + 12, 16, 32),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _pickupCircleButton(
+                      icon: Icons.arrow_back_rounded,
+                      label: 'Back',
+                      onTap: () => Navigator.pop(context),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withAlpha(26),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.white.withAlpha(38)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF2ECC71),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Text(
+                            'Awaiting Pickup',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // Keeps the pill centred, like the redesign's three-slot row.
+                    const SizedBox(width: 40, height: 40),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Phase 1: Merchant Handover',
+                        style: TextStyle(
+                          color: Color(0xFF7B9B88),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        'Pickup from Seller',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Waybill + merchant identity ───────────────────────────────────────────
+  Widget _buildWaybillCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: _pickupCardDecoration(),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'WAYBILL REFERENCE',
+                      style: TextStyle(
+                        color: _Palette.outline,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _parcel.tracking,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _Palette.ink,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Material(
+                color: _Palette.surface,
+                borderRadius: BorderRadius.circular(10),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: _parcel.tracking));
+                    _snack('Waybill copied.');
+                  },
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.copy_rounded,
+                          size: 16,
+                          color: _Palette.secondary,
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'Copy',
+                          style: TextStyle(
+                            color: _Palette.secondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const Divider(height: 1, color: _Palette.border),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: _Palette.surfaceLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: _Palette.border),
+                ),
+                child: const Icon(
+                  Icons.storefront_outlined,
+                  color: _Palette.secondary,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _parcel.seller,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _Palette.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'Seller (Merchant)',
+                      style: TextStyle(color: _Palette.outline, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              _PickupContactButton(
+                icon: Icons.call_outlined,
+                label: 'Call seller',
+                enabled: _sellerReachable,
+                onTap: _callSeller,
+              ),
+              const SizedBox(width: 6),
+              _PickupContactButton(
+                icon: Icons.chat_bubble_outline_rounded,
+                label: 'Chat seller',
+                enabled: _sellerReachable && _parcel.tracking.trim().isNotEmpty,
+                onTap: _chatSeller,
+              ),
+            ],
+          ),
+          if (!_sellerReachable) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'No usable seller number is saved, so Call and Chat are off.',
+              style: TextStyle(color: _Palette.outline, fontSize: 11.5),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ── Pickup address + navigate button ──────────────────────────────────────
+  Widget _buildPickupAddressCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: _pickupCardDecoration(),
+      child: Column(
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: const BoxDecoration(
+                  color: _Palette.surface,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.pin_drop_outlined,
+                  size: 20,
+                  color: _Palette.secondary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'PICKUP ADDRESS',
+                      style: TextStyle(
+                        color: _Palette.secondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _parcel.sellerAddress,
+                      style: const TextStyle(
+                        color: _Palette.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                      ),
+                    ),
+                    if (_pickupDistanceLabel != null) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.near_me_outlined,
+                            size: 14,
+                            color: _Palette.secondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              _pickupDistanceLabel!,
+                              style: const TextStyle(
+                                color: _Palette.secondary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    if (_parcel.notes.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: _Palette.surfaceLow,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: _Palette.border),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.info_outline_rounded,
+                              size: 16,
+                              color: _Palette.outline,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text.rich(
+                                TextSpan(
+                                  style: const TextStyle(
+                                    color: _Palette.inkVariant,
+                                    fontSize: 12,
+                                    height: 1.35,
+                                  ),
+                                  children: [
+                                    const TextSpan(
+                                      text: 'Note: ',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    TextSpan(text: _parcel.notes),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Material(
+            color: _Palette.surface,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _openRoute,
+              child: const SizedBox(
+                width: double.infinity,
+                height: 44,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.near_me_outlined,
+                      size: 18,
+                      color: _Palette.secondary,
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      'Navigate to Seller',
+                      style: TextStyle(
+                        color: _Palette.secondary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Parcel details + COD ──────────────────────────────────────────────────
+  Widget _buildPickupParcelCard() {
+    final cash = _parcel.cashToCollect;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: _pickupCardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.inventory_2_outlined,
+                color: _Palette.secondary,
+                size: 22,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Parcel & Package Details',
+                  style: TextStyle(
+                    color: _Palette.ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 2,
+                ),
+                decoration: BoxDecoration(
+                  color: _Palette.surface,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  _parcel.isCod ? 'Cash on Delivery' : 'Prepaid',
+                  style: const TextStyle(
+                    color: _Palette.inkVariant,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: _Palette.surfaceLow,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: _Palette.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildPickupItemsBlock(),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.only(top: 12),
+                  decoration: const BoxDecoration(
+                    border: Border(top: BorderSide(color: _Palette.border)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _PickupInfoChip(
+                          label: 'Pickup window',
+                          value: _parcel.etaLabel,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _PickupInfoChip(
+                          label: 'Payment',
+                          value: _parcel.isCod ? 'COD' : 'Prepaid',
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _PickupInfoChip(
+                          label: 'Cut-off',
+                          value: _parcel.cutoffLabel,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_parcel.isCod && cash != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: _Palette.surface.withAlpha(150),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _Palette.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(
+                        Icons.payments_outlined,
+                        size: 18,
+                        color: _Palette.secondary,
+                      ),
+                      SizedBox(width: 6),
+                      Text(
+                        'Cash on Delivery (COD)',
+                        style: TextStyle(
+                          color: _Palette.ink,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: _Palette.border),
+                    ),
+                    child: Text.rich(
+                      TextSpan(
+                        style: const TextStyle(
+                          color: _Palette.inkVariant,
+                          fontSize: 12,
+                        ),
+                        children: [
+                          const TextSpan(
+                            text: 'Amount to collect from buyer later: ',
+                          ),
+                          TextSpan(
+                            text: _money(cash),
+                            style: const TextStyle(
+                              color: _Palette.ink,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// The product the seller assigned, its SKU, quantity, weight, dimensions
+  /// and handling. A row with no value is left out entirely.
+  Widget _buildPickupItemsBlock() {
+    final product = _parcel.product;
+    final lines = _extras?.lines ?? const <ParcelExtraLine>[];
+    final first = lines.isNotEmpty ? lines.first : null;
+
+    final name = product != null && product.hasName
+        ? product.name
+        : (first?.name ?? '');
+    final more = product?.moreLabel;
+    final weight = product?.weightKg ?? first?.weightKg;
+    final qty = lines.isEmpty
+        ? null
+        : lines.fold<int>(0, (total, line) => total + line.qty);
+    final sku = first?.sku.trim() ?? '';
+    final dimensions = first?.dimensions;
+    final handling = first?.handling;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'ITEMS',
+          style: TextStyle(
+            color: _Palette.outline,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          name.isNotEmpty ? name : _parcel.items,
+          style: const TextStyle(
+            color: _Palette.ink,
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
+            height: 1.3,
+          ),
+        ),
+        if (more != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            more,
+            style: const TextStyle(
+              color: _Palette.secondary,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+        if (sku.isNotEmpty || qty != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            [
+              if (sku.isNotEmpty) 'SKU: $sku',
+              if (qty != null) 'Qty: $qty',
+            ].join(' · '),
+            style: const TextStyle(
+              color: _Palette.inkVariant,
+              fontSize: 12,
+            ),
+          ),
+        ],
+        if (weight != null || dimensions != null || handling != null) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _PickupInfoChip(
+                  label: 'Weight',
+                  value: weight == null
+                      ? '—'
+                      : '${weight.toStringAsFixed(2)} kg',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _PickupInfoChip(
+                  label: 'Dimensions',
+                  value: dimensions ?? '—',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _PickupInfoChip(
+                  label: 'Handling',
+                  value: handling ?? '—',
+                ),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 4),
+        Text(
+          'Label: ${_parcel.labelCode}',
+          style: const TextStyle(
+            color: _Palette.inkVariant,
+            fontSize: 12,
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── Progress timeline ─────────────────────────────────────────────────────
+  Widget _buildPickupProgress() {
+    const steps = [
+      ('Pick up from the seller', 'Awaiting pickup'),
+      ('Drop at the station hub', 'Pending pickup completion'),
+      ('Out for delivery', 'Pending hub dispatch'),
+      ('Delivered to the buyer', 'Pending arrival & payment collection'),
+    ];
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: _pickupCardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 6,
+                height: 16,
+                decoration: BoxDecoration(
+                  color: _Palette.forestDeep,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                'Progress',
+                style: TextStyle(
+                  color: _Palette.ink,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          for (var i = 0; i < steps.length; i++)
+            _PickupStep(
+              title: steps[i].$1,
+              subtitle: steps[i].$2,
+              active: i == 0,
+              last: i == steps.length - 1,
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ── Bottom dock: scan & confirm pickup ────────────────────────────────────
+  Widget _buildPickupDock(String scanType) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: _Palette.border)),
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x14143224),
+            blurRadius: 24,
+            offset: Offset(0, -4),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Opacity(
+            opacity: _busy ? 0.85 : 1,
+            child: Material(
+              color: _Palette.secondary,
+              borderRadius: BorderRadius.circular(30),
+              clipBehavior: Clip.antiAlias,
+              elevation: 6,
+              shadowColor: const Color(0x4D006C49),
+              child: InkWell(
+                onTap: _busy ? null : _scan,
+                child: Container(
+                  height: 56,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Row(
+                    children: [
+                      _busy
+                          ? const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.qr_code_scanner_rounded,
+                              color: Colors.white,
+                              size: 24,
+                            ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _busy ? 'Saving…' : riderScanLabelFor(scanType),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      const Icon(
+                        Icons.arrow_forward_rounded,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   _StageStyle _stageStyle(RiderStage stage) => switch (stage) {
     RiderStage.readyForPickup => const _StageStyle(
       _Palette.warnInk,
@@ -1217,6 +2533,217 @@ class _StageStyle {
   const _StageStyle(this.fg, this.bg);
 
   final Color fg, bg;
+}
+
+/// Compact labelled icon button used for the seller's Call and Chat actions.
+class _PickupContactButton extends StatelessWidget {
+  const _PickupContactButton({
+    required this.icon,
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: enabled ? _Palette.surfaceLow : _Palette.surface,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: enabled ? onTap : null,
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Icon(
+                icon,
+                size: 19,
+                color: enabled ? _Palette.secondary : _Palette.outline,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Small label/value tile inside the pickup parcel card.
+class _PickupInfoChip extends StatelessWidget {
+  const _PickupInfoChip({required this.label, required this.value});
+
+  final String label, value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: _Palette.outline,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: _Palette.ink,
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One row of the pickup progress timeline (title + subtitle).
+class _PickupStep extends StatelessWidget {
+  const _PickupStep({
+    required this.title,
+    required this.subtitle,
+    required this.active,
+    required this.last,
+  });
+
+  final String title, subtitle;
+  final bool active, last;
+
+  @override
+  Widget build(BuildContext context) {
+    const outlineVariant = Color(0xFFC2C8C2);
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 28,
+            child: Column(
+              children: [
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: active ? _Palette.secondary : outlineVariant,
+                      width: 2,
+                    ),
+                    boxShadow: active
+                        ? const [
+                            BoxShadow(
+                              color: Color(0x33006C49),
+                              spreadRadius: 4,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: active ? 10 : 6,
+                      height: active ? 10 : 6,
+                      decoration: BoxDecoration(
+                        color: active ? _Palette.secondary : outlineVariant,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+                ),
+                if (!last)
+                  Expanded(
+                    child: Container(width: 2, color: _Palette.border),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(top: 2, bottom: last ? 0 : 22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          title,
+                          style: TextStyle(
+                            color: active
+                                ? _Palette.secondary
+                                : _Palette.inkVariant,
+                            fontSize: 14,
+                            fontWeight: active
+                                ? FontWeight.w800
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (active)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF6CF8BB),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: const Text(
+                            'In Progress',
+                            style: TextStyle(
+                              color: Color(0xFF00714D),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: active ? _Palette.secondary : _Palette.outline,
+                      fontSize: 12,
+                      fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _Ring extends StatelessWidget {
@@ -1598,96 +3125,6 @@ class _StepRow extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// Reasons a delivery could not be completed.
-class _IssueSheet extends StatelessWidget {
-  const _IssueSheet();
-
-  static const _reasons = [
-    'Buyer not at home',
-    'Buyer did not answer',
-    'Wrong or incomplete address',
-    'Buyer refused the parcel',
-    'Parcel damaged',
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: Container(
-        margin: const EdgeInsets.all(12),
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(24),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: _Palette.border,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'What happened?',
-              style: TextStyle(
-                color: _Palette.forestDeep,
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'The buyer, the seller and your Station Hub will see this reason.',
-              style: TextStyle(color: _Palette.outline, fontSize: 12.5),
-            ),
-            const SizedBox(height: 8),
-            for (final reason in _reasons)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Container(
-                  width: 34,
-                  height: 34,
-                  decoration: const BoxDecoration(
-                    color: _Palette.errorContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.error_outline_rounded,
-                    color: _Palette.error,
-                    size: 18,
-                  ),
-                ),
-                title: Text(
-                  reason,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: _Palette.ink,
-                  ),
-                ),
-                trailing: const Icon(
-                  Icons.chevron_right_rounded,
-                  color: _Palette.outline,
-                  size: 20,
-                ),
-                onTap: () => Navigator.pop(context, reason),
-              ),
-          ],
-        ),
-      ),
     );
   }
 }

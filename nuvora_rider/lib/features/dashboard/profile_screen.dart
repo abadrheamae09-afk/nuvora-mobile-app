@@ -120,112 +120,108 @@ class ProfileScreen extends StatelessWidget {
           child: Column(
             children: [
               _buildHeader(context, session, initials),
-              // The content slides 20px up so the first card overlaps the
-              // bottom edge of the header.
-              Transform.translate(
-                offset: const Offset(0, -20),
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    0,
-                    16,
-                    90 + MediaQuery.of(context).padding.bottom,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _ProfileSection(
-                        title: 'This week',
-                        child: ListenableBuilder(
-                          listenable: store,
-                          builder: (context, _) => Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 6),
-                            child: Row(
-                              children: [
-                                _ProfileStat(
-                                  value: '${store.parcels.length}',
-                                  label: 'Assigned',
-                                ),
-                                const _StatDivider(),
-                                _ProfileStat(
-                                  value: '${store.earnings.length}',
-                                  label: 'Completed',
-                                ),
-                                const _StatDivider(),
-                                _ProfileStat(
-                                  value:
-                                      '₱${store.accruedTotal.toStringAsFixed(0)}',
-                                  label: 'Earned',
-                                  accent: true,
-                                ),
-                              ],
-                            ),
+              // Content now sits fully BELOW the header (no overlap).
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  22,
+                  16,
+                  90 + MediaQuery.of(context).padding.bottom,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _ProfileSection(
+                      title: 'This week',
+                      child: ListenableBuilder(
+                        listenable: store,
+                        builder: (context, _) => Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            children: [
+                              _ProfileStat(
+                                value: '${store.parcels.length}',
+                                label: 'Assigned',
+                              ),
+                              const _StatDivider(),
+                              _ProfileStat(
+                                value: '${store.earnings.length}',
+                                label: 'Completed',
+                              ),
+                              const _StatDivider(),
+                              _ProfileStat(
+                                value:
+                                    '₱${store.accruedTotal.toStringAsFixed(0)}',
+                                label: 'Earned',
+                                accent: true,
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                      const SizedBox(height: 22),
-                      _ProfileSection(
-                        title: 'Account',
-                        child: _MenuGroup(
-                          items: [
-                            const _MenuItem(
-                              icon: Icons.person_outline_rounded,
-                              label: 'Personal Information',
-                            ),
-                            _MenuItem(
-                              icon: Icons.two_wheeler_outlined,
-                              label: 'Vehicle Details',
-                              subtitle: session.vehicle.trim().isEmpty
-                                  ? null
-                                  : session.vehicle,
-                            ),
-                            const _MenuItem(
-                              icon: Icons.lock_outline_rounded,
-                              label: 'Change Password',
-                            ),
-                          ],
-                        ),
+                    ),
+                    const SizedBox(height: 22),
+                    _ProfileSection(
+                      title: 'Account',
+                      child: _MenuGroup(
+                        items: [
+                          const _MenuItem(
+                            icon: Icons.person_outline_rounded,
+                            label: 'Personal Information',
+                          ),
+                          _MenuItem(
+                            icon: Icons.two_wheeler_outlined,
+                            label: 'Vehicle Details',
+                            subtitle: session.vehicle.trim().isEmpty
+                                ? null
+                                : session.vehicle,
+                          ),
+                          const _MenuItem(
+                            icon: Icons.lock_outline_rounded,
+                            label: 'Change Password',
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 22),
-                      const _ProfileSection(
-                        title: 'Support',
-                        child: _MenuGroup(
-                          items: [
-                            _MenuItem(
-                              icon: Icons.help_outline_rounded,
-                              label: 'Help & FAQ',
-                            ),
-                            _MenuItem(
-                              icon: Icons.headset_mic_outlined,
-                              label: 'Contact Support',
-                            ),
-                            _MenuItem(
-                              icon: Icons.star_outline_rounded,
-                              label: 'Rate the App',
-                            ),
-                          ],
-                        ),
+                    ),
+                    const SizedBox(height: 22),
+                    const _ProfileSection(
+                      title: 'Support',
+                      child: _MenuGroup(
+                        items: [
+                          _MenuItem(
+                            icon: Icons.help_outline_rounded,
+                            label: 'Help & FAQ',
+                          ),
+                          _MenuItem(
+                            icon: Icons.headset_mic_outlined,
+                            label: 'Contact Support',
+                          ),
+                          _MenuItem(
+                            icon: Icons.star_outline_rounded,
+                            label: 'Rate the App',
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 22),
-                      const _ProfileSection(
-                        title: 'Legal',
-                        child: _MenuGroup(
-                          items: [
-                            _MenuItem(
-                              icon: Icons.description_outlined,
-                              label: 'Terms & Conditions',
-                            ),
-                            _MenuItem(
-                              icon: Icons.privacy_tip_outlined,
-                              label: 'Privacy Policy',
-                            ),
-                          ],
-                        ),
+                    ),
+                    const SizedBox(height: 22),
+                    const _ProfileSection(
+                      title: 'Legal',
+                      child: _MenuGroup(
+                        items: [
+                          _MenuItem(
+                            icon: Icons.description_outlined,
+                            label: 'Terms & Conditions',
+                          ),
+                          _MenuItem(
+                            icon: Icons.privacy_tip_outlined,
+                            label: 'Privacy Policy',
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 26),
-                      _buildLogoutButton(context),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 26),
+                    _buildLogoutButton(context),
+                  ],
                 ),
               ),
             ],
@@ -272,7 +268,8 @@ class ProfileScreen extends StatelessWidget {
           const Positioned(right: -112, top: -112, child: _Ring(size: 320, alpha: 13)),
           const Positioned(left: -80, top: 70, child: _Ring(size: 176, alpha: 26)),
           Padding(
-            padding: EdgeInsets.fromLTRB(16, topInset + 20, 16, 44),
+            // Bottom padding reduced (44 -> 28): no card overlaps the header now.
+            padding: EdgeInsets.fromLTRB(16, topInset + 20, 16, 28),
             child: Column(
               children: [
                 const Align(

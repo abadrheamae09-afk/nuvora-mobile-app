@@ -1,18 +1,23 @@
 // ============================================================
 // my_orders_screen.dart
-// Buyer orders list with tabs: To Pay, To Ship, To Receive,
-// Completed, Cancelled.
-// Design: "Botanical Boutique" (Playfair Display + Plus Jakarta Sans,
-// forest-green / sage / amber palette).
-// Routing and behavior are unchanged — only the visuals were updated.
+// The buyer's real orders, grouped into the app's five tabs.
+//
+// Data comes from GET /api/buyer/orders, which reads the same
+// `orders` / `order_items` rows the website's /orders page reads
+// for the signed-in buyer. Tab counts are the server's counts, so
+// they always match the list underneath them.
 // ============================================================
 
 import 'package:flutter/material.dart';
+
+import '../../core/api/buyer_api.dart';
 import '../../core/navigation/buyer_nav_bar.dart';
+import '../../core/widgets/buyer_product_image.dart';
+import '../../core/widgets/buyer_top_actions.dart';
 import 'mockup_theme.dart';
 import 'mockup_widgets.dart';
 import 'order_details_screen.dart';
-import 'rate_review_screen.dart';
+import 'write_review_screen.dart';
 
 // ── Design tokens (from the redesign) ───────────────────────
 class _N {
@@ -28,9 +33,6 @@ class _N {
   static const outline = Color(0xFF727973);
   static const onSurface = Color(0xFF1C1B1B);
   static const onSurfaceVariant = Color(0xFF424844);
-  static const amber = Color(0xFFFABC4D);
-  static const amberSoft = Color(0xFFFFDEAD);
-  static const tertiary = Color(0xFF281900);
 
   static const hairline = Color(0x0D173628); // rgba(23,54,40,.05)
   static const shadow = Color(0x0A173628); // rgba(23,54,40,.04)
@@ -73,92 +75,40 @@ TextStyle _sans({
       letterSpacing: letterSpacing,
     );
 
-// ── Dummy orders ─────────────────────────────────────────────
-
-class _MockOrder {
-  const _MockOrder({
-    required this.id,
-    required this.seller,
-    required this.items,
-    required this.total,
-    required this.status,
-    required this.statusColor,
-    required this.tab,
-  });
-
-  final String id;
-  final String seller;
-  final int items;
-  final String total;
-  final String status;
-  final Color statusColor;
-  final int tab; // 0=To Pay,1=To Ship,2=To Receive,3=Completed,4=Cancelled
+String _money(num value) {
+  final hasCents = value % 1 != 0;
+  final parts = value.toStringAsFixed(hasCents ? 2 : 0).split('.');
+  final digits = parts.first;
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) buffer.write(',');
+    buffer.write(digits[i]);
+  }
+  return '₱$buffer${parts.length > 1 ? '.${parts.last}' : ''}';
 }
 
-const List<_MockOrder> _orders = [
-  _MockOrder(
-    id: '20261105-001',
-    seller: 'TechZone PH',
-    items: 2,
-    total: '₱3,097',
-    status: 'Pending Payment',
-    statusColor: MColors.warning,
-    tab: 0,
-  ),
-  _MockOrder(
-    id: '20261104-008',
-    seller: 'Fashion Hub',
-    items: 1,
-    total: '₱499',
-    status: 'Awaiting Shipment',
-    statusColor: MColors.info,
-    tab: 1,
-  ),
-  _MockOrder(
-    id: '20261102-015',
-    seller: 'SportsPro PH',
-    items: 1,
-    total: '₱3,499',
-    status: 'Out for Delivery',
-    statusColor: MColors.primaryLight,
-    tab: 2,
-  ),
-  _MockOrder(
-    id: '20261028-033',
-    seller: 'TechZone PH',
-    items: 3,
-    total: '₱5,296',
-    status: 'Delivered',
-    statusColor: MColors.success,
-    tab: 3,
-  ),
-  _MockOrder(
-    id: '20261020-019',
-    seller: 'GlowUp Store',
-    items: 2,
-    total: '₱1,598',
-    status: 'Delivered',
-    statusColor: MColors.success,
-    tab: 3,
-  ),
-  _MockOrder(
-    id: '20261015-044',
-    seller: 'Home Depot PH',
-    items: 1,
-    total: '₱2,199',
-    status: 'Cancelled',
-    statusColor: MColors.danger,
-    tab: 4,
-  ),
+// The "To Pay" tab is intentionally not shown. Pending-payment orders are
+// still listed with the "To Ship" tab so no order ever disappears. "All" is
+// the first tab (selected by default) and "Reviewed" the last; it lists the
+// buyer's real reviews from GET /api/buyer/reviews.
+const List<String> _tabKeys = [
+  'all',
+  'to_ship',
+  'to_receive',
+  'completed',
+  'cancelled',
 ];
 
 const List<String> _tabLabels = [
-  'To Pay',
+  'All',
   'To Ship',
   'To Receive',
   'Completed',
   'Cancelled',
+  'Reviewed',
 ];
+
+const int _reviewedTab = 5;
 
 class MockupMyOrdersScreen extends StatefulWidget {
   const MockupMyOrdersScreen({super.key, this.initialTab = 0});
@@ -173,14 +123,24 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabCtrl;
 
+  List<Map<String, dynamic>> _orders = const [];
+  Map<String, dynamic> _counts = const {};
+  bool _loading = true;
+  String? _error;
+
+  List<Map<String, dynamic>> _reviews = const [];
+  bool _reviewsLoading = true;
+  String? _reviewsError;
+
   @override
   void initState() {
     super.initState();
     _tabCtrl = TabController(
       length: _tabLabels.length,
       vsync: this,
-      initialIndex: widget.initialTab,
+      initialIndex: widget.initialTab.clamp(0, _tabLabels.length - 1),
     );
+    _load();
   }
 
   @override
@@ -189,8 +149,125 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
     super.dispose();
   }
 
-  List<_MockOrder> _ordersForTab(int tab) =>
-      _orders.where((o) => o.tab == tab).toList();
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    try {
+      final data = await BuyerApi.instance.orders();
+      final rows = data['orders'];
+      if (!mounted) return;
+
+      setState(() {
+        _orders = [
+          for (final row in (rows is List ? rows : const []))
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+        _counts = data['counts'] is Map
+            ? Map<String, dynamic>.from(data['counts'] as Map)
+            : const {};
+        _loading = false;
+      });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load your orders. Check your connection.';
+      });
+    }
+
+    _loadReviews();
+  }
+
+  Future<void> _loadReviews() async {
+    if (mounted) {
+      setState(() {
+        _reviewsLoading = true;
+        _reviewsError = null;
+      });
+    }
+
+    try {
+      final data = await BuyerApi.instance.myReviews();
+      final rows = data['reviews'];
+      if (!mounted) return;
+      setState(() {
+        _reviews = [
+          for (final row in (rows is List ? rows : const []))
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+        _reviewsLoading = false;
+      });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _reviewsLoading = false;
+        _reviewsError = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _reviewsLoading = false;
+        _reviewsError =
+            'Could not load your reviews. Check your connection.';
+      });
+    }
+  }
+
+  List<Map<String, dynamic>> _ordersForTab(int tab) => [
+        for (final order in _orders)
+          if (_matchesTab(order, tab)) order,
+      ];
+
+  /// "All" lists every order the server returned, so nothing disappears
+  /// from the buyer even when its status has no tab of its own.
+  /// Pending-payment orders stay visible in "To Ship".
+  bool _matchesTab(Map<String, dynamic> order, int tab) {
+    if (tab == 0) return true;
+    final key = order['tab']?.toString();
+    if (key == _tabKeys[tab]) return true;
+    return tab == 1 && key == 'to_pay';
+  }
+
+  int _countForTab(int tab) {
+    if (tab == _reviewedTab) return _reviews.length;
+    if (tab == 0) {
+      final all = (_counts['all'] as num?)?.toInt();
+      return all ?? _orders.length;
+    }
+    final value = _counts[_tabKeys[tab]];
+    var count = (value as num?)?.toInt() ?? _ordersForTab(tab).length;
+    if (tab == 1) {
+      final pending = (_counts['to_pay'] as num?)?.toInt() ?? 0;
+      count += pending;
+    }
+    return count;
+  }
+
+  Color _statusColor(String tab) {
+    switch (tab) {
+      case 'to_receive':
+        return MColors.primaryLight;
+      case 'completed':
+        return MColors.success;
+      case 'cancelled':
+        return MColors.danger;
+      case 'to_ship':
+        return MColors.info;
+      default:
+        return MColors.warning;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -204,33 +281,9 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
         foregroundColor: _N.primary,
         titleSpacing: 0,
         title: Text('My Orders', style: _serif(size: 18, height: 1.3)),
-        actions: [
-          IconButton(
-            onPressed: () {},
-            icon: const Icon(Icons.chat_outlined, size: 20),
-          ),
-          IconButton(
-            onPressed: () {},
-            icon: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                const Icon(Icons.shopping_bag_outlined, size: 22),
-                Positioned(
-                  top: -1,
-                  right: -1,
-                  child: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(
-                      color: _N.amber,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 4),
+        actions: const [
+          BuyerTopActions(iconColor: _N.primary),
+          SizedBox(width: 6),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(46),
@@ -260,19 +313,277 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
           ),
         ),
       ),
-      body: TabBarView(
-        controller: _tabCtrl,
-        children: List.generate(
-          _tabLabels.length,
-          (i) => _buildOrderTab(i),
-        ),
+      body: _buildBody(),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_loading) {
+      return const Center(
+        child: CircularProgressIndicator(color: _N.primary),
+      );
+    }
+
+    if (_error != null) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          const SizedBox(height: 40),
+          const Icon(Icons.cloud_off_rounded, size: 40, color: _N.secondary),
+          const SizedBox(height: 12),
+          Text('Orders could not load',
+              textAlign: TextAlign.center, style: _serif(size: 18)),
+          const SizedBox(height: 6),
+          Text(_error!,
+              textAlign: TextAlign.center,
+              style: _sans(size: 12, color: _N.outline)),
+          const SizedBox(height: 14),
+          Center(
+            child: OutlinedButton(
+              onPressed: _load,
+              child: const Text('Try again'),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return TabBarView(
+      controller: _tabCtrl,
+      children: List.generate(
+        _tabLabels.length,
+        (i) => i == _reviewedTab ? _buildReviewedTab() : _buildOrderTab(i),
       ),
     );
   }
 
-  // Tab label with a small count badge for in-progress tabs.
+  // ── Reviewed tab (real reviews from GET /api/buyer/reviews) ──
+  Widget _buildReviewedTab() {
+    if (_reviewsLoading) {
+      return const Center(
+        child: CircularProgressIndicator(color: _N.primary),
+      );
+    }
+
+    if (_reviewsError != null) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          const SizedBox(height: 40),
+          const Icon(Icons.cloud_off_rounded, size: 40, color: _N.secondary),
+          const SizedBox(height: 12),
+          Text('Reviews could not load',
+              textAlign: TextAlign.center, style: _serif(size: 18)),
+          const SizedBox(height: 6),
+          Text(_reviewsError!,
+              textAlign: TextAlign.center,
+              style: _sans(size: 12, color: _N.outline)),
+          const SizedBox(height: 14),
+          Center(
+            child: OutlinedButton(
+              onPressed: _loadReviews,
+              child: const Text('Try again'),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (_reviews.isEmpty) {
+      return const MEmptyState(
+        icon: Icons.rate_review_outlined,
+        title: "You haven't reviewed any products yet.",
+        subtitle: 'Reviews you write on delivered orders will appear here.',
+      );
+    }
+
+    return RefreshIndicator(
+      color: _N.primary,
+      onRefresh: _loadReviews,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        itemCount: _reviews.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 14),
+        itemBuilder: (_, i) => _buildReviewCard(_reviews[i]),
+      ),
+    );
+  }
+
+  Widget _buildReviewCard(Map<String, dynamic> review) {
+    final reviewId = (review['id'] as num?)?.toInt() ?? 0;
+    final orderId = (review['order_id'] as num?)?.toInt() ?? 0;
+    final orderNumber = (review['order_number'] ?? '').toString();
+    final productName =
+        (review['product_name'] ?? 'Product').toString();
+    final rating = (review['rating'] as num?)?.toInt() ?? 0;
+    final date = (review['date'] ?? '').toString();
+    final canEdit = review['can_edit'] == true;
+
+    void openOrder() => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => MockupOrderDetailsScreen(
+              orderId: orderId,
+              orderNumber: orderNumber,
+            ),
+          ),
+        );
+
+    void editReview() {
+      final item = <String, dynamic>{
+        'id': (review['order_item_id'] as num?)?.toInt() ?? 0,
+        'name': productName,
+        'image': review['product_image'],
+        'store_name': review['store_name'],
+        'review': <String, dynamic>{
+          'id': reviewId,
+          'rating': rating,
+          'body': (review['body'] ?? '').toString(),
+        },
+      };
+
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => BuyerWriteReviewScreen(
+            orderId: orderId,
+            orderNumber: orderNumber,
+            item: item,
+          ),
+        ),
+      ).then((saved) {
+        if (saved == true) _loadReviews();
+      });
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _N.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _N.hairline),
+        boxShadow: const [
+          BoxShadow(
+            color: _N.shadow,
+            blurRadius: 16,
+            spreadRadius: -2,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  width: 72,
+                  height: 72,
+                  child: BuyerProductImage(
+                    url: review['product_image'],
+                    label: productName,
+                    iconSize: 26,
+                    backgroundColor: _N.sageWash,
+                    placeholderColor: _N.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      productName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: _sans(
+                          size: 14,
+                          weight: FontWeight.w700,
+                          color: _N.primary,
+                          height: 1.3),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        ...List.generate(
+                          5,
+                          (i) => Icon(
+                            i < rating
+                                ? Icons.star_rounded
+                                : Icons.star_outline_rounded,
+                            size: 15,
+                            color: i < rating
+                                ? const Color(0xFFFABC4D)
+                                : _N.outlineVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          date,
+                          style: _sans(size: 11, color: _N.outline),
+                        ),
+                      ],
+                    ),
+                    if (orderNumber.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Order #$orderNumber',
+                        style: _sans(size: 12, color: _N.onSurfaceVariant),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if ((review['body'] ?? '').toString().trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              review['body'].toString().trim(),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: _sans(
+                  size: 12, color: _N.onSurfaceVariant, height: 1.45),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              TextButton(
+                onPressed: openOrder,
+                style: TextButton.styleFrom(
+                  foregroundColor: _N.primary,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text('View order'),
+              ),
+              const Spacer(),
+              if (canEdit)
+                _pillButton(
+                  label: 'Edit Review',
+                  outlined: true,
+                  onPressed: editReview,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Tab label with the count the server reports for that tab.
   Widget _buildTab(int i) {
-    final count = i <= 2 ? _ordersForTab(i).length : 0;
+    final count = _countForTab(i);
     return Tab(
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -309,31 +620,65 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
     if (orders.isEmpty) {
       return MEmptyState(
         icon: Icons.inbox_outlined,
-        title: 'No orders here',
+        title: tab == 0 ? 'No orders yet' : 'No orders here',
         subtitle: tab == 0
-            ? 'You have no pending payments.'
-            : tab == 3
-                ? 'No completed orders yet.'
-                : 'Nothing in this category yet.',
+            ? 'Your orders will appear here after checkout.'
+            : tab == 1
+                ? 'You have no orders to ship.'
+                : tab == 3
+                    ? 'No completed orders yet.'
+                    : 'Nothing in this category yet.',
       );
     }
 
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: orders.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 14),
-      itemBuilder: (_, i) => _buildOrderCard(orders[i], tab),
+    return RefreshIndicator(
+      color: _N.primary,
+      onRefresh: _load,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        itemCount: orders.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 14),
+        itemBuilder: (_, i) => _buildOrderCard(orders[i], tab),
+      ),
     );
   }
 
   // ── Order card ──────────────────────────────────────────
-  Widget _buildOrderCard(_MockOrder order, int tab) {
-    void openDetails() => Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => MockupOrderDetailsScreen(orderId: order.id),
+  Widget _buildOrderCard(Map<String, dynamic> order, int tab) {
+    final orderNumber = (order['order_number'] ?? '').toString();
+    final orderId = (order['id'] as num?)?.toInt() ?? 0;
+    final seller = (order['seller_name'] ?? 'NUVORA Store').toString();
+    final items = order['items'] is List ? order['items'] as List : const [];
+    final first = items.isNotEmpty && items.first is Map
+        ? Map<String, dynamic>.from(items.first as Map)
+        : <String, dynamic>{};
+    final itemCount = (order['item_count'] as num?)?.toInt() ?? items.length;
+    final total = (order['total'] as num?)?.toDouble() ?? 0;
+    final tabKey = order['tab']?.toString() ?? '';
+    final statusLabel = (order['status_label'] ??
+            (_tabKeys.indexOf(tabKey) >= 0
+                ? _tabLabels[_tabKeys.indexOf(tabKey)]
+                : 'Order'))
+        .toString();
+    final statusColor = _statusColor(tabKey);
+    final payment =
+        (order['payment_method'] ?? '').toString().trim();
+
+    Future<void> openDetails() async {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MockupOrderDetailsScreen(
+            orderId: orderId,
+            orderNumber: orderNumber,
           ),
-        );
+        ),
+      );
+      // The buyer may have cancelled the order on the details screen, so the
+      // tab counts and this card's status are reloaded on the way back.
+      if (mounted) await _load();
+    }
 
     return GestureDetector(
       onTap: openDetails,
@@ -363,7 +708,7 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    order.seller.toUpperCase(),
+                    seller.toUpperCase(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: _sans(
@@ -381,15 +726,15 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
                   padding: const EdgeInsets.symmetric(
                       horizontal: 10, vertical: 3),
                   decoration: BoxDecoration(
-                    color: Color.lerp(Colors.white, order.statusColor, 0.14),
+                    color: Color.lerp(Colors.white, statusColor, 0.14),
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
-                    order.status,
+                    statusLabel,
                     style: _sans(
                       size: 11,
                       weight: FontWeight.w700,
-                      color: order.statusColor,
+                      color: statusColor,
                     ),
                   ),
                 ),
@@ -404,7 +749,7 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
               children: [
                 Expanded(
                   child: Text(
-                    'Order #${order.id}',
+                    'Order #$orderNumber',
                     style: _sans(
                       size: 12,
                       weight: FontWeight.w500,
@@ -413,7 +758,7 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
                   ),
                 ),
                 Icon(
-                  tab == 0
+                  tabKey == 'to_ship'
                       ? Icons.hourglass_empty_rounded
                       : Icons.account_balance_wallet_outlined,
                   size: 14,
@@ -421,7 +766,11 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  tab == 0 ? 'Awaiting payment' : 'Payment received',
+                  payment.isEmpty
+                      ? (tabKey == 'to_ship'
+                          ? 'Awaiting payment'
+                          : 'Payment received')
+                      : payment,
                   style: _sans(size: 12, color: _N.outline),
                 ),
               ],
@@ -438,8 +787,14 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
                     color: _N.sageWash,
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(Icons.inventory_2_outlined,
-                      size: 30, color: _N.primary),
+                  clipBehavior: Clip.antiAlias,
+                  child: BuyerProductImage(
+                    url: first['image']?.toString(),
+                    label: first['name']?.toString(),
+                    iconSize: 28,
+                    backgroundColor: _N.sageWash,
+                    placeholderColor: _N.primary,
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -447,12 +802,21 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${order.items} ${order.items == 1 ? 'item' : 'items'}',
+                        '$itemCount ${itemCount == 1 ? 'item' : 'items'}',
                         style: _sans(
                             size: 14, weight: FontWeight.w500, height: 1.3),
                       ),
+                      if ((first['name'] ?? '').toString().isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          first['name'].toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: _sans(size: 12, color: _N.onSurfaceVariant),
+                        ),
+                      ],
                       const SizedBox(height: 4),
-                      Text('from ${order.seller}',
+                      Text('from $seller',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: _sans(size: 12, color: _N.outline)),
@@ -465,7 +829,7 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
                               style: _sans(size: 12, color: _N.outline)),
                           const Spacer(),
                           Text(
-                            order.total,
+                            _money(total),
                             style: _sans(
                               size: 17,
                               weight: FontWeight.w700,
@@ -493,11 +857,11 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
               ),
               child: Row(
                 children: [
-                  Icon(_noteIcon(tab), size: 18, color: _N.secondary),
+                  Icon(_noteIcon(tabKey), size: 18, color: _N.secondary),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      _noteText(tab),
+                      _noteText(tabKey),
                       style: _sans(
                           size: 12,
                           color: _N.onSurfaceVariant,
@@ -510,19 +874,14 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
             const SizedBox(height: 14),
 
             // Actions
-            if (tab == 3)
+            if (tabKey == 'completed')
               Row(
                 children: [
                   Expanded(
                     child: _pillButton(
                       label: 'Rate & Review',
                       outlined: true,
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const MockupRateReviewScreen(),
-                        ),
-                      ),
+                      onPressed: openDetails,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -530,7 +889,7 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
                     child: _pillButton(
                       label: 'Buy Again',
                       outlined: false,
-                      onPressed: () {},
+                      onPressed: openDetails,
                     ),
                   ),
                 ],
@@ -582,8 +941,7 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: _sans(
-                size: 12, weight: FontWeight.w600, color: textColor),
+            style: _sans(size: 12, weight: FontWeight.w600, color: textColor),
           ),
         ),
       ],
@@ -613,33 +971,33 @@ class _MockupMyOrdersScreenState extends State<MockupMyOrdersScreen>
           );
   }
 
-  IconData _noteIcon(int tab) {
-    switch (tab) {
-      case 0:
-        return Icons.schedule;
-      case 1:
+  IconData _noteIcon(String tabKey) {
+    switch (tabKey) {
+      case 'to_ship':
         return Icons.inventory_2_outlined;
-      case 2:
+      case 'to_receive':
         return Icons.local_shipping_outlined;
-      case 3:
+      case 'completed':
         return Icons.check_circle_outline;
-      default:
+      case 'cancelled':
         return Icons.cancel_outlined;
+      default:
+        return Icons.schedule;
     }
   }
 
-  String _noteText(int tab) {
-    switch (tab) {
-      case 0:
-        return 'Complete your payment to confirm this order.';
-      case 1:
+  String _noteText(String tabKey) {
+    switch (tabKey) {
+      case 'to_ship':
         return 'The seller is preparing your order for shipment.';
-      case 2:
+      case 'to_receive':
         return 'Your parcel is on its way to you.';
-      case 3:
+      case 'completed':
         return 'Delivered. Tell others what you think of it!';
-      default:
+      case 'cancelled':
         return 'This order was cancelled.';
+      default:
+        return 'We are updating this order.';
     }
   }
 }

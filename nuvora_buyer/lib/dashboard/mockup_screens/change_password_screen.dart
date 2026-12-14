@@ -6,6 +6,7 @@
 // ============================================================
 
 import 'package:flutter/material.dart';
+import '../../core/api/buyer_api.dart';
 import '../../core/navigation/buyer_nav_bar.dart';
 
 // ------------------------------------------------------------
@@ -169,20 +170,46 @@ class _MockupChangePasswordScreenState
     }
   }
 
-  void _save() {
+  /// Uses the website's own password change, so the current password, the
+  /// 8-character minimum and the confirmation rule are the backend's — the
+  /// new password works on both the app and the website immediately.
+  Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+
     setState(() => _loading = true);
-    Future.delayed(const Duration(milliseconds: 900), () {
+
+    try {
+      await BuyerApi.instance.changePassword(
+        currentPassword: _currentCtrl.text,
+        newPassword: _newCtrl.text,
+        confirmPassword: _confirmCtrl.text,
+      );
+
       if (!mounted) return;
-      setState(() => _loading = false);
-      Navigator.pop(context);
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.pop(context, true);
+      messenger.showSnackBar(
         const SnackBar(
-          content: Text('Password changed successfully.'),
+          content: Text('Password updated successfully.'),
           backgroundColor: _T.secondary,
         ),
       );
-    });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message), backgroundColor: _T.error),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not change your password. Check your connection.'),
+          backgroundColor: _T.error,
+        ),
+      );
+    }
   }
 
   @override

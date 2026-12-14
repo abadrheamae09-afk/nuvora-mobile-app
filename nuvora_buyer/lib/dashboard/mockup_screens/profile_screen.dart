@@ -9,13 +9,13 @@
 
 import 'package:flutter/material.dart';
 import '../../core/navigation/buyer_nav_bar.dart';
+import '../../core/widgets/buyer_top_actions.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../core/widgets/buyer_product_image.dart';
 import 'edit_profile_screen.dart';
 import 'my_orders_screen.dart';
-import 'wishlist_screen.dart';
-import 'add_edit_address_screen.dart';
+import 'address_select_screen.dart';
 import 'change_password_screen.dart';
-import 'notifications_screen.dart';
 import 'help_support_screen.dart';
 import '../../../auth/buyer_login_screen.dart';
 import '../../../core/api/buyer_api.dart';
@@ -87,21 +87,114 @@ BoxDecoration _cardDecoration() => BoxDecoration(
     );
 
 class MockupProfileScreen extends StatefulWidget {
-  const MockupProfileScreen({super.key});
+  const MockupProfileScreen({super.key, this.showNavBar = true});
+
+  /// False when hosted by [BuyerTabShell].
+  final bool showNavBar;
 
   @override
   State<MockupProfileScreen> createState() => _MockupProfileScreenState();
 }
 
 class _MockupProfileScreenState extends State<MockupProfileScreen> {
+  Map<String, dynamic>? _buyer;
+  Map<String, dynamic> _counts = const {};
+  List<Map<String, dynamic>> _orders = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProfile();
+  }
+
+  /// The signed-in buyer, straight from the same accounts table the website
+  /// reads — no sample name, e-mail or counts.
+  Future<void> _loadProfile() async {
+    try {
+      final data = await BuyerApi.instance.profile();
+      if (!mounted) return;
+      setState(() {
+        _buyer = data['buyer'] is Map
+            ? Map<String, dynamic>.from(data['buyer'] as Map)
+            : null;
+        _counts = data['counts'] is Map
+            ? Map<String, dynamic>.from(data['counts'] as Map)
+            : const {};
+      });
+    } catch (_) {
+      // The saved login payload stays on screen if the refresh fails.
+    }
+
+    // The active-delivery card is the buyer's own latest order, not a sample.
+    try {
+      final data = await BuyerApi.instance.orders();
+      final rows = data['orders'];
+      if (!mounted) return;
+      setState(() {
+        _orders = [
+          for (final row in (rows is List ? rows : const []))
+            if (row is Map) Map<String, dynamic>.from(row),
+        ];
+      });
+    } catch (_) {
+      // Keep the profile card usable even if the order list fails.
+    }
+  }
+
+  Map<String, dynamic> get _orderStatus => _counts['order_status'] is Map
+      ? Map<String, dynamic>.from(_counts['order_status'] as Map)
+      : const {};
+
+  int _orderCount(String key) => (_orderStatus[key] as num?)?.toInt() ?? 0;
+
+  Map<String, dynamic>? get _activeOrder {
+    for (final order in _orders) {
+      final tab = order['tab']?.toString();
+      if (tab == 'to_ship' || tab == 'to_receive') return order;
+    }
+    return null;
+  }
+
+  String get _displayName {
+    final name = (_buyer?['name'] ?? '').toString().trim();
+    return name.isEmpty ? 'Nuvora Buyer' : name;
+  }
+
+  String get _displayEmail => (_buyer?['email'] ?? '').toString();
+
+  String get _initial =>
+      _displayName.isEmpty ? 'N' : _displayName.substring(0, 1).toUpperCase();
 
 
   // ── Navigation helpers (same destinations as before) ──────
   void _push(Widget screen) =>
       Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
 
-  void _openEditProfile() => _push(const MockupEditProfileScreen());
-  void _openOrders() => _push(const MockupMyOrdersScreen());
+  void _openEditProfile() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const MockupEditProfileScreen()),
+    ).then((_) {
+      if (mounted) _loadProfile();
+    });
+  }
+  Future<void> _openOrders({int tab = 0}) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MockupMyOrdersScreen(initialTab: tab),
+      ),
+    );
+    if (mounted) _loadProfile();
+  }
+
+  Future<void> _openAddresses() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const MockupAddressSelectScreen()),
+    );
+    if (mounted) _loadProfile();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -124,7 +217,9 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: const BuyerNavBar(current: BuyerTab.account),
+      bottomNavigationBar: widget.showNavBar
+          ? const BuyerNavBar(current: BuyerTab.account)
+          : null,
     );
   }
 
@@ -144,27 +239,10 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
         'My Account',
         style: _playfair(size: 20, letterSpacing: -0.2),
       ),
-      actions: [
-        _circleAction(Icons.shopping_bag_outlined, () {}),
-        const SizedBox(width: 8),
-        _circleAction(Icons.chat_bubble_outline_rounded, () {}),
-        const SizedBox(width: 16),
+      actions: const [
+        BuyerTopActions(iconColor: _PColors.forestDeep),
+        SizedBox(width: 8),
       ],
-    );
-  }
-
-  Widget _circleAction(IconData icon, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 36,
-        height: 36,
-        decoration: const BoxDecoration(
-          color: _PColors.tileFill,
-          shape: BoxShape.circle,
-        ),
-        child: Icon(icon, size: 20, color: _PColors.forestDeep),
-      ),
     );
   }
 
@@ -208,7 +286,7 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
                               color: _PColors.forest.withAlpha(51), width: 2),
                         ),
                         child: Text(
-                          'J',
+                          _initial,
                           style: _playfair(
                             size: 28,
                             weight: FontWeight.w700,
@@ -225,7 +303,7 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    'Juan Dela Cruz',
+                                    _displayName,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: _playfair(
@@ -247,7 +325,7 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'juan@example.com',
+                              _displayEmail,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: _jakarta(
@@ -286,11 +364,18 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
                   // Bento stats
                   Row(
                     children: [
-                      Expanded(child: _statTile('12', 'Orders')),
+                      Expanded(
+                          child: _statTile(
+                              '${_counts['orders'] ?? 0}', 'Orders')),
                       const SizedBox(width: 8),
-                      Expanded(child: _statTile('5', 'Wishlist', accent: true)),
+                      Expanded(
+                          child: _statTile(
+                              '${_counts['wishlist'] ?? 0}', 'Wishlist',
+                              accent: true)),
                       const SizedBox(width: 8),
-                      Expanded(child: _statTile('3', 'Reviews')),
+                      Expanded(
+                          child: _statTile(
+                              '${_counts['active_orders'] ?? 0}', 'Active')),
                     ],
                   ),
                 ],
@@ -359,7 +444,7 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'View All (12)',
+                        'View All (${_counts['orders'] ?? 0})',
                         style: _jakarta(
                           size: 12,
                           weight: FontWeight.w600,
@@ -381,27 +466,37 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
             decoration: _cardDecoration(),
             child: Row(
               children: [
-                _statusTile(Icons.account_balance_wallet_outlined, 'To Pay'),
                 _statusTile(Icons.inventory_2_outlined, 'To Ship',
-                    count: 1,
+                    count: _orderCount('to_ship') > 0
+                        ? _orderCount('to_ship')
+                        : null,
+                    tab: 1,
                     badgeColor: _PColors.forestDeep,
                     badgeText: Colors.white,
                     strong: true),
                 _statusTile(Icons.local_shipping_outlined, 'To Receive',
-                    count: 2,
+                    count: _orderCount('to_receive') > 0
+                        ? _orderCount('to_receive')
+                        : null,
+                    tab: 2,
                     badgeColor: _PColors.secondary,
                     badgeText: Colors.white,
                     highlighted: true,
                     strong: true),
                 _statusTile(Icons.rate_review_outlined, 'To Review',
-                    count: 3,
+                    count: _orderCount('to_review') > 0
+                        ? _orderCount('to_review')
+                        : null,
+                    tab: 3,
                     badgeColor: _PColors.amber,
                     badgeText: _PColors.amberText),
               ],
             ),
           ),
-          const SizedBox(height: 12),
-          _buildActiveOrderCard(),
+          if (_activeOrder != null) ...[
+            const SizedBox(height: 12),
+            _buildActiveOrderCard(_activeOrder!),
+          ],
         ],
       ),
     );
@@ -411,6 +506,7 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
     IconData icon,
     String label, {
     int? count,
+    int tab = 0,
     Color badgeColor = _PColors.forestDeep,
     Color badgeText = Colors.white,
     bool highlighted = false,
@@ -418,7 +514,7 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
   }) {
     return Expanded(
       child: InkWell(
-        onTap: _openOrders,
+        onTap: () => _openOrders(tab: tab),
         borderRadius: BorderRadius.circular(12),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -479,7 +575,19 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
     );
   }
 
-  Widget _buildActiveOrderCard() {
+  Widget _buildActiveOrderCard(Map<String, dynamic> order) {
+    final items = order['items'] is List ? order['items'] as List : const [];
+    final first = items.isNotEmpty && items.first is Map
+        ? Map<String, dynamic>.from(items.first as Map)
+        : <String, dynamic>{};
+    final itemCount = (order['item_count'] as num?)?.toInt() ?? items.length;
+    final firstName = (first['name'] ?? '').toString();
+    final title = itemCount > 1 && firstName.isNotEmpty
+        ? '$firstName + ${itemCount - 1} item${itemCount - 1 == 1 ? '' : 's'}'
+        : (firstName.isNotEmpty
+            ? firstName
+            : 'Order ${order['order_number'] ?? ''}');
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: _cardDecoration(),
@@ -490,18 +598,21 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
               const Icon(Icons.electric_moped_outlined,
                   size: 18, color: _PColors.secondary),
               const SizedBox(width: 6),
-              Text(
-                'OUT FOR DELIVERY',
-                style: _jakarta(
-                  size: 11,
-                  weight: FontWeight.w700,
-                  letterSpacing: 0.9,
-                  color: _PColors.secondary,
+              Expanded(
+                child: Text(
+                  (order['status_label'] ?? 'Order').toString().toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _jakarta(
+                    size: 11,
+                    weight: FontWeight.w700,
+                    letterSpacing: 0.9,
+                    color: _PColors.secondary,
+                  ),
                 ),
               ),
-              const Spacer(),
               Text(
-                'Arriving Today',
+                '#${order['order_number'] ?? ''}',
                 style: _jakarta(size: 12, color: _PColors.inkSoft),
               ),
             ],
@@ -515,14 +626,20 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
               Container(
                 width: 48,
                 height: 48,
+                clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(
                   color: _PColors.tileFill,
                   borderRadius: BorderRadius.circular(12),
                   border:
                       Border.all(color: _PColors.outlineSoft.withAlpha(51)),
                 ),
-                child: const Icon(Icons.local_florist_outlined,
-                    size: 24, color: _PColors.secondary),
+                child: BuyerProductImage(
+                  url: first['image']?.toString(),
+                  label: firstName,
+                  iconSize: 22,
+                  backgroundColor: _PColors.tileFill,
+                  placeholderColor: _PColors.secondary,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -530,7 +647,7 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Handcrafted Ceramic Planter + 1 item',
+                      title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: _playfair(
@@ -541,7 +658,8 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Zero-emission EV Fleet • Metro Manila',
+                      '${order['seller_name'] ?? 'NUVORA Store'} • '
+                      '${order['created_at'] ?? ''}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: _jakarta(size: 12, color: _PColors.inkSoft),
@@ -556,7 +674,9 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
             children: [
               Expanded(
                 child: GestureDetector(
-                  onTap: _openOrders,
+                  onTap: () => _openOrders(
+                    tab: order['tab']?.toString() == 'to_receive' ? 2 : 1,
+                  ),
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 10),
                     alignment: Alignment.center,
@@ -578,7 +698,9 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
               ),
               const SizedBox(width: 8),
               GestureDetector(
-                onTap: _openOrders,
+                onTap: () => _openOrders(
+                  tab: order['tab']?.toString() == 'to_receive' ? 2 : 1,
+                ),
                 child: Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
@@ -617,19 +739,19 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
             _menuItem(
               Icons.receipt_long_outlined,
               'My Orders',
-              trailingText: '12',
-              onTap: _openOrders,
+              trailingText: '${_counts['orders'] ?? 0}',
+              onTap: () => _openOrders(),
             ),
             _menuItem(
               Icons.favorite_outline_rounded,
               'Wishlist',
-              trailingText: '5 items',
-              onTap: () => _push(const MockupWishlistScreen()),
+              trailingText: '${_counts['wishlist'] ?? 0} items',
+              onTap: () => openBuyerTab(context, BuyerTab.wishlist),
             ),
             _menuItem(
               Icons.location_on_outlined,
               'Saved Addresses',
-              onTap: () => _push(const MockupAddEditAddressScreen()),
+              onTap: _openAddresses,
             ),
           ]),
           const SizedBox(height: 20),
@@ -647,8 +769,10 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
             _menuItem(
               Icons.notifications_outlined,
               'Notifications',
-              badgeLabel: '3 new',
-              onTap: () => _push(const MockupNotificationsScreen()),
+              badgeLabel: ((_counts['notifications'] as num?)?.toInt() ?? 0) > 0
+                  ? '${_counts['notifications']} new'
+                  : null,
+              onTap: () => openBuyerTab(context, BuyerTab.notifications),
             ),
           ]),
           const SizedBox(height: 20),

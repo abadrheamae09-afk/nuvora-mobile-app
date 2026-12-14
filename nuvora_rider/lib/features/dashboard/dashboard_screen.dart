@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 
 import '../../core/data/rider_work.dart';
 import '../../theme/app_colors.dart';
+import '../scanner/parcel_scanner_screen.dart';
+import 'delivery_detail_screen.dart';
 import 'earnings_screen.dart';
 import 'home_screen.dart';
 import 'notifications_screen.dart';
@@ -16,7 +18,7 @@ import 'profile_screen.dart';
 class _Tab {
   static const home = 0;
   static const parcels = 1;
-  static const notifications = 2;
+  static const scanner = 2;
   static const earnings = 3;
 }
 
@@ -36,10 +38,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     HomeScreen(
       onOpenParcels: () => _onTabSelected(_Tab.parcels),
       onOpenEarnings: () => _onTabSelected(_Tab.earnings),
-      onOpenNotifications: () => _onTabSelected(_Tab.notifications),
+      onOpenNotifications: _openNotifications,
     ),
     const ParcelsScreen(),
-    const NotificationsScreen(),
+    // The Scanner item opens the scanner as its own screen, so this slot is
+    // only a placeholder and is never selected.
+    const SizedBox.shrink(),
     const EarningsScreen(),
     const ProfileScreen(),
   ];
@@ -56,9 +60,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       label: 'Parcels',
     ),
     _NavItem(
-      icon: Icons.notifications_none_rounded,
-      activeIcon: Icons.notifications_rounded,
-      label: 'Alerts',
+      icon: Icons.qr_code_scanner_rounded,
+      activeIcon: Icons.qr_code_scanner_rounded,
+      label: 'Scanner',
     ),
     _NavItem(
       icon: Icons.account_balance_wallet_outlined,
@@ -81,9 +85,47 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _onTabSelected(int index) {
+    // The Scanner item is an action, not a page: it opens the existing scanner
+    // and leaves the current tab selected underneath.
+    if (index == _Tab.scanner) {
+      HapticFeedback.selectionClick();
+      _openScanner();
+      return;
+    }
     if (index == _selectedTab) return;
     HapticFeedback.selectionClick();
     setState(() => _selectedTab = index);
+  }
+
+  Future<void> _openScanner() async {
+    final code = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const ParcelScannerScreen()),
+    );
+    if (!mounted || code == null) return;
+
+    final parcel = _store.find(code);
+    if (parcel == null) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(content: Text('No parcel assigned to you matches "$code".')),
+        );
+      setState(() => _selectedTab = _Tab.parcels);
+      return;
+    }
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => DeliveryDetailScreen(parcel: parcel)),
+    );
+  }
+
+  void _openNotifications() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+    );
   }
 
   @override
@@ -104,7 +146,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           bottomNavigationBar: _BottomNav(
             selectedIndex: _selectedTab,
             items: _navItems,
-            unreadCount: _store.unreadCount,
             onTap: _onTabSelected,
           ),
         ),
@@ -122,13 +163,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
 // ─────────────────────────────────────────────────────────────────────────────
 class _BottomNav extends StatefulWidget {
   final int selectedIndex;
-  final int unreadCount;
   final List<_NavItem> items;
   final ValueChanged<int> onTap;
 
   const _BottomNav({
     required this.selectedIndex,
-    required this.unreadCount,
     required this.items,
     required this.onTap,
   });
@@ -282,9 +321,6 @@ class _BottomNavState extends State<_BottomNav>
                                     iconColor: _iconColor(i, cell, pill),
                                     iconAreaHeight: _pillHeight,
                                     verticalPadding: _vPad,
-                                    badgeCount: i == _Tab.notifications
-                                        ? widget.unreadCount
-                                        : 0,
                                     onTap: () => widget.onTap(i),
                                   ),
                                 );
@@ -322,7 +358,6 @@ class _NavButton extends StatelessWidget {
   final Color iconColor;
   final double iconAreaHeight;
   final double verticalPadding;
-  final int badgeCount;
   final VoidCallback onTap;
 
   const _NavButton({
@@ -331,7 +366,6 @@ class _NavButton extends StatelessWidget {
     required this.iconColor,
     required this.iconAreaHeight,
     required this.verticalPadding,
-    this.badgeCount = 0,
     required this.onTap,
   });
 
@@ -351,48 +385,16 @@ class _NavButton extends StatelessWidget {
             SizedBox(
               height: iconAreaHeight,
               child: Center(
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 200),
-                      transitionBuilder: (child, animation) =>
-                          ScaleTransition(scale: animation, child: child),
-                      child: Icon(
-                        isActive ? item.activeIcon : item.icon,
-                        key: ValueKey(isActive),
-                        size: 23,
-                        color: iconColor,
-                      ),
-                    ),
-                    if (badgeCount > 0)
-                      Positioned(
-                        right: -11,
-                        top: -5,
-                        child: Container(
-                          constraints: const BoxConstraints(minWidth: 16),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.danger,
-                            borderRadius: BorderRadius.circular(9),
-                            border: Border.all(color: Colors.white, width: 1.4),
-                          ),
-                          child: Text(
-                            badgeCount > 99 ? '99+' : '$badgeCount',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 9,
-                              height: 1.2,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  transitionBuilder: (child, animation) =>
+                      ScaleTransition(scale: animation, child: child),
+                  child: Icon(
+                    isActive ? item.activeIcon : item.icon,
+                    key: ValueKey(isActive),
+                    size: 23,
+                    color: iconColor,
+                  ),
                 ),
               ),
             ),

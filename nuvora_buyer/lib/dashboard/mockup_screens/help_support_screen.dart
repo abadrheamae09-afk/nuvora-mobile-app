@@ -19,7 +19,7 @@ const List<Map<String, String>> _faqs = [
   {
     'q': 'Can I cancel my order?',
     'a':
-        'You can cancel an order while it is still in "To Pay" or "To Ship" status. Once the seller has packed your order, cancellation may no longer be possible.',
+        'You can cancel an order while it is still waiting to be shipped. Once the seller has packed your order, cancellation may no longer be possible.',
   },
   {
     'q': 'How do I request a refund?',

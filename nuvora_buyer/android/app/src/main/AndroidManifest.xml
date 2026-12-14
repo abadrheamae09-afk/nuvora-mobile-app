@@ -1,7 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The buyer catalogue, cart and account all come from the Nuvora API,
+         so release builds need network access too (only the debug manifest
+         used to declare it). -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Search by photo: image_picker asks for this the first time the
+         buyer chooses "Take a photo". Gallery uses the system photo picker. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
     <application
-        android:label="nuvora_buyer"
+        android:label="Nuvora"
         android:name="${applicationName}"
+        android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"

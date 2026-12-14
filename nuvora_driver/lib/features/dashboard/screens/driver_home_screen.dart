@@ -564,8 +564,7 @@ class _SyncStrip extends StatelessWidget {
             child: Text(
               store.tripsLoading
                   ? 'Loading the trips your hub assigned…'
-                  : 'These are sample trips. Pull down to load the trips your '
-                        'hub assigned to you.',
+                  : 'Pull down to load the trips your hub assigned to you.',
               style: const TextStyle(
                 color: VColors.muted,
                 fontSize: 11,
@@ -635,7 +634,7 @@ class _QuickActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final manifestTrip = trip;
-    final scheduled = trip?.status == TripStatus.scheduled ? trip : null;
+    final openTrip = trip?.status != TripStatus.completed ? trip : null;
     final inTransit = trip?.status == TripStatus.inTransit ? trip : null;
 
     void open(Widget screen) {
@@ -665,16 +664,14 @@ class _QuickActions extends StatelessWidget {
             child: _QuickAction(
               icon: Icons.qr_code_scanner_rounded,
               label: 'Scan load',
-              hint: trip == null
+              hint: openTrip == null
                   ? 'No active trip'
-                  : scheduled == null
-                  ? 'Already departed'
-                  : scheduled.readyToDepart
-                  ? 'All scanned'
-                  : '${scheduled.originScanned} of ${scheduled.parcelCount}',
-              onTap: scheduled == null
+                  : openTrip.readyToDepart
+                  ? 'All confirmed'
+                  : '${openTrip.originScanned} of ${openTrip.parcelCount}',
+              onTap: openTrip == null
                   ? null
-                  : () => open(DriverScanScreen(tripCode: scheduled.code)),
+                  : () => open(DriverScanScreen(tripCode: openTrip.code)),
             ),
           ),
           const SizedBox(width: 10),
@@ -881,9 +878,10 @@ class _StatsRow extends StatelessWidget {
     final active = store.trips
         .where((trip) => trip.status != TripStatus.completed)
         .length;
+    // Only parcels whose QR scan the server recorded are physically on board.
     final onboard = store.inTransitTrips.fold<int>(
       0,
-      (total, trip) => total + trip.parcelCount,
+      (total, trip) => total + trip.originScanned,
     );
     final next = store.scheduledTrips.isEmpty
         ? null

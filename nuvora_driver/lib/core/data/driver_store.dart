@@ -191,20 +191,38 @@ class DriverProfile {
   bool get licenseValid => licenseExpiry.isAfter(DateTime.now());
 }
 
-/// A per-stop credit from the older earnings rule. New orders no longer create
-/// driver credits, so this screen only lists legacy rows.
-class LegacyCredit {
-  const LegacyCredit({
+/// One completed trip's pay, as the driver API reports it.
+class DriverEarning {
+  const DriverEarning({
     required this.trip,
     required this.date,
-    required this.stops,
+    required this.route,
+    required this.parcels,
+    required this.rate,
+    required this.amount,
   });
 
   final String trip;
-  final DateTime date;
-  final int stops;
+  final String date;
+  final String route;
+  final int parcels;
+  final double rate;
+  final double amount;
+}
 
-  double get amount => stops * 10;
+/// Totals behind the earnings screen.
+class DriverEarningsSummary {
+  const DriverEarningsSummary({
+    this.total = 0,
+    this.trips = 0,
+    this.parcels = 0,
+    this.rate = 0,
+  });
+
+  final double total;
+  final int trips;
+  final int parcels;
+  final double rate;
 }
 
 class DriverStore extends ChangeNotifier {
@@ -276,14 +294,13 @@ class DriverStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Trips start as samples so an offline launch is not an empty board. The
-  /// first successful [refreshTrips] clears and refills this same list, so the
-  /// screens that hold on to it see the trips the hub assigned.
-  late final List<DriverTrip> trips = _seedTrips();
+  /// The trips the API assigned to this driver. Nothing is seeded on the
+  /// device, so an empty list means the hub has not assigned a trip yet.
+  final List<DriverTrip> trips = [];
 
   bool tripsLoading = false;
 
-  /// False while the board still shows the sample trips.
+  /// True after the first successful load from the API.
   bool tripsAreLive = false;
 
   DateTime? tripsSyncedAt;
@@ -417,19 +434,58 @@ class DriverStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  final List<LegacyCredit> legacyCredits = [
-    LegacyCredit(trip: 'TRP-2141', date: DateTime(2026, 9, 18), stops: 14),
-    LegacyCredit(trip: 'TRP-2137', date: DateTime(2026, 9, 11), stops: 9),
-    LegacyCredit(trip: 'TRP-2129', date: DateTime(2026, 9, 4), stops: 18),
-    LegacyCredit(trip: 'TRP-2116', date: DateTime(2026, 8, 27), stops: 11),
-    LegacyCredit(trip: 'TRP-2108', date: DateTime(2026, 8, 20), stops: 7),
-    LegacyCredit(trip: 'TRP-2099', date: DateTime(2026, 8, 13), stops: 12),
-  ];
+  /// Completed-trip pay loaded from `GET /driver/earnings`.
+  List<DriverEarning> earnings = const [];
+  DriverEarningsSummary earningsSummary = const DriverEarningsSummary();
+  bool earningsLoading = false;
+  String? earningsError;
 
-  double get legacyTotal =>
-      legacyCredits.fold(0, (total, credit) => total + credit.amount);
+  /// Loads the driver's real completed trips and pay. Called when the
+  /// Earnings tab opens and by pull-to-refresh there.
+  Future<void> refreshEarnings() async {
+    if (earningsLoading) return;
+    earningsLoading = true;
+    earningsError = null;
+    notifyListeners();
 
-  int get legacyStops => legacyCredits.fold(0, (total, c) => total + c.stops);
+    try {
+      final data = await DriverApi.instance.earnings();
+      final summary = data['summary'] as Map? ?? const {};
+      num number(Object? value) => value is num ? value : 0;
+
+      earnings = ((data['earnings'] as List?) ?? const [])
+          .whereType<Map>()
+          .map(
+            (row) => DriverEarning(
+              trip: row['trip']?.toString() ?? '',
+              date: row['date']?.toString() ?? '',
+              route: row['route']?.toString() ?? '',
+              parcels: number(row['parcels']).toInt(),
+              rate: number(row['rate']).toDouble(),
+              amount: number(row['amount']).toDouble(),
+            ),
+          )
+          .toList(growable: false);
+      earningsSummary = DriverEarningsSummary(
+        total: number(summary['total']).toDouble(),
+        trips: number(summary['trips']).toInt(),
+        parcels: number(summary['parcels']).toInt(),
+        rate: number(summary['rate']).toDouble(),
+      );
+      sessionExpired = false;
+    } on DriverApiException catch (error) {
+      earningsError = error.isUnauthenticated
+          ? 'Your session expired. Sign in again to load your earnings.'
+          : error.message;
+      sessionExpired = error.isUnauthenticated;
+    } catch (_) {
+      earningsError =
+          'Could not reach Nuvora. Check the connection, then try again.';
+    } finally {
+      earningsLoading = false;
+      notifyListeners();
+    }
+  }
 
   DriverTrip? tripByCode(String code) {
     for (final trip in trips) {
@@ -532,10 +588,10 @@ class DriverStore extends ChangeNotifier {
         message: 'Scan or type a tracking number.',
       );
     }
-    if (trip.status != TripStatus.scheduled) {
+    if (trip.status == TripStatus.completed) {
       return const LoadScanResult(
         ok: false,
-        message: 'This trip has already left the origin hub.',
+        message: 'This trip is already completed.',
       );
     }
 
@@ -698,77 +754,4 @@ class DriverStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  List<DriverTrip> _seedTrips() {
-    final now = DateTime.now();
-    final start = DateTime(now.year, now.month, now.day, now.hour, now.minute);
-
-    DateTime at(int dayOffset, int hour, int minute) =>
-        DateTime(now.year, now.month, now.day + dayOffset, hour, minute);
-
-    final firstDeparture = start.add(const Duration(minutes: 45));
-    final secondDeparture = start.add(const Duration(hours: 3, minutes: 30));
-
-    return [
-      DriverTrip(
-        code: 'TRP-2406',
-        origin: 'Laguna Province Hub',
-        originArea: 'Calamba, Laguna',
-        destination: 'Santa Cruz Station',
-        destinationArea: 'Santa Cruz, Laguna',
-        scheduledDeparture: firstDeparture,
-        eta: firstDeparture.add(const Duration(hours: 1, minutes: 40)),
-        distanceKm: 34,
-        vehicle: 'Isuzu Elf 6-Wheeler',
-        plate: 'NBC 4821',
-        trackingNumbers: _trackingBatch(101, 12),
-        originScanned: 12,
-      ),
-      DriverTrip(
-        code: 'TRP-2407',
-        origin: 'Santa Cruz Station',
-        originArea: 'Santa Cruz, Laguna',
-        destination: 'Pagsanjan Station',
-        destinationArea: 'Pagsanjan, Laguna',
-        scheduledDeparture: secondDeparture,
-        eta: secondDeparture.add(const Duration(minutes: 50)),
-        distanceKm: 14,
-        vehicle: 'Isuzu Elf 6-Wheeler',
-        plate: 'NBC 4821',
-        trackingNumbers: _trackingBatch(207, 8),
-        originScanned: 6,
-      ),
-      DriverTrip(
-        code: 'TRP-2408',
-        origin: 'Laguna Province Hub',
-        originArea: 'Calamba, Laguna',
-        destination: 'Lucena Station',
-        destinationArea: 'Lucena, Quezon',
-        scheduledDeparture: at(1, 7, 30),
-        eta: at(1, 11, 0),
-        distanceKm: 96,
-        vehicle: 'Isuzu Elf 6-Wheeler',
-        plate: 'NBC 4821',
-        trackingNumbers: _trackingBatch(311, 20),
-        originScanned: 20,
-      ),
-    ];
-  }
-}
-
-List<String> _trackingBatch(int seed, int count) => List<String>.generate(
-  count,
-  (index) => _tracking(seed + index * 17),
-  growable: false,
-);
-
-/// Deterministic, ULID-looking tracking numbers so the demo lists stay stable.
-String _tracking(int seed) {
-  const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-  var state = (seed * 2654435761) & 0x7fffffff;
-  final out = StringBuffer('VND-01M');
-  for (var i = 0; i < 23; i++) {
-    state = (state * 1103515245 + 12345) & 0x7fffffff;
-    out.write(alphabet[(state >> 7) % alphabet.length]);
-  }
-  return out.toString();
 }

@@ -10,6 +10,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+
+import '../../core/navigation/buyer_nav_bar.dart';
 import 'package:flutter/services.dart';
 
 // ── Design tokens (from the redesign) ───────────────────────
@@ -143,8 +145,11 @@ class MockupOrderTrackingScreen extends StatelessWidget {
           _buildTimeline(context),
         ],
       ),
-      // ── Sticky action dock ─────────────────────────────
-      bottomNavigationBar: Container(
+      // ── Sticky action dock + shared buyer navigation ────
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
         decoration: const BoxDecoration(
           color: Color(0xF2FCF9F8),
           border: Border(top: BorderSide(color: _N.border)),
@@ -202,6 +207,9 @@ class MockupOrderTrackingScreen extends StatelessWidget {
             ),
           ),
         ),
+      ),
+          const BuyerNavBar(current: BuyerTab.account),
+        ],
       ),
     );
   }

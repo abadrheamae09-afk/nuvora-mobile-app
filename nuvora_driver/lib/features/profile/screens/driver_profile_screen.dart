@@ -225,7 +225,7 @@ class DriverProfileScreen extends StatelessWidget {
               const Center(
                 child: Text(
                   'Nuvora Driver · Build 1.0.0\nYour account, hub decision and sign-in come from the Nuvora web. '
-                  'Trips and earnings on this build are sample data.',
+                  'Trips, parcels and earnings are loaded from Nuvora.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: VColors.muted,

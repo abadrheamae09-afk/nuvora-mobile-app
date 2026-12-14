@@ -211,7 +211,7 @@ class _MockupCategoryListScreenState
           SliverToBoxAdapter(child: _buildStandardCard()),
         ],
       ),
-      bottomNavigationBar: const BuyerNavBar(current: BuyerTab.categories),
+      bottomNavigationBar: const BuyerNavBar(),
     );
   }
 
@@ -250,18 +250,6 @@ class _MockupCategoryListScreenState
           ),
         ],
       ),
-      actions: [
-        IconButton(
-          onPressed: () {},
-          icon: Badge(
-            label: const Text('2'),
-            backgroundColor: _CColors.forest,
-            child: const Icon(Icons.shopping_bag_outlined,
-                size: 24, color: _CColors.forestDeep),
-          ),
-        ),
-        const SizedBox(width: 4),
-      ],
     );
   }
 

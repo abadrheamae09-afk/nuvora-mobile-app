@@ -449,17 +449,22 @@ class _DriverScanScreenState extends State<DriverScanScreen> {
                           : Icons.qr_code_scanner_rounded,
                       tone: ready ? NoticeTone.success : NoticeTone.warning,
                       title: ready
-                          ? 'Every parcel is on board'
-                          : 'Dispatch unlocks after the last scan',
+                          ? 'Every parcel is confirmed on board'
+                          : 'Scan each parcel\'s QR to confirm it is on board',
                       message: ready
-                          ? 'Confirm dispatch now moves $total '
-                                '${total == 1 ? 'parcel' : 'parcels'} to In '
-                                'Transit. ${trip.destination} scans them again '
-                                'on arrival.'
+                          ? (trip.status == TripStatus.inTransit
+                                ? 'The QR confirmation is recorded against '
+                                      'this trip. ${trip.destination} scans '
+                                      'them again on arrival.'
+                                : 'Confirm dispatch now moves $total '
+                                      '${total == 1 ? 'parcel' : 'parcels'} to '
+                                      'In Transit. ${trip.destination} scans '
+                                      'them again on arrival.')
                           : '$remaining '
                                 '${remaining == 1 ? 'parcel is' : 'parcels are'} '
-                                'still unscanned. Confirm dispatch stays locked '
-                                'until every parcel is scanned onto the truck.',
+                                'still unconfirmed. Scan the QR label on each '
+                                'parcel so the hub can see it is really on '
+                                'the truck.',
                     ),
                   ],
                 ),
@@ -468,7 +473,11 @@ class _DriverScanScreenState extends State<DriverScanScreen> {
           ),
           bottomNavigationBar: DriverBottomAction(
             child: FilledButton(
-              onPressed: ready && !_busy ? () => _openDispatch(trip) : null,
+              onPressed: trip.status == TripStatus.inTransit
+                  ? () => Navigator.of(context).maybePop()
+                  : (ready && !_busy
+                        ? () => _openDispatch(trip)
+                        : null),
               child: _busy
                   ? const SizedBox(
                       width: 20,
@@ -479,9 +488,13 @@ class _DriverScanScreenState extends State<DriverScanScreen> {
                       ),
                     )
                   : Text(
-                      ready
-                          ? 'Confirm dispatch'
-                          : 'Scan every parcel to dispatch',
+                      trip.status == TripStatus.inTransit
+                          ? (ready
+                                ? 'All parcels confirmed'
+                                : 'Scan every parcel to confirm')
+                          : (ready
+                                ? 'Confirm dispatch'
+                                : 'Scan every parcel to dispatch'),
                     ),
             ),
           ),

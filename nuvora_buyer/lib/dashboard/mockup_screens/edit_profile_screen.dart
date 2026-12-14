@@ -4,7 +4,13 @@
 // (Botanical Boutique redesign)
 // ============================================================
 
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../../core/api/buyer_api.dart';
+import '../../core/navigation/buyer_nav_bar.dart';
 
 // ------------------------------------------------------------
 // Design tokens for this screen (Botanical Boutique design
@@ -93,30 +99,127 @@ class MockupEditProfileScreen extends StatefulWidget {
 class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
   final _formKey = GlobalKey<FormState>();
 
-  final _firstNameCtrl = TextEditingController(text: 'Juan');
-  final _lastNameCtrl = TextEditingController(text: 'Dela Cruz');
-  final _emailCtrl = TextEditingController(text: 'juan@example.com');
-  final _phoneCtrl = TextEditingController(text: '09171234567');
-  final _birthdayCtrl = TextEditingController(text: '1995-06-15');
+  final _firstNameCtrl = TextEditingController();
+  final _lastNameCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
+  final _phoneCtrl = TextEditingController();
+  final _birthdayCtrl = TextEditingController();
+  final _usernameCtrl = TextEditingController();
+
+  /// The website's profile fields the app was missing: username and gender.
+  String _sex = '';
+
+  /// A photo picked on this device, uploaded with the same multipart request
+  /// the website's profile form sends.
+  Uint8List? _photoBytes;
+  String _photoName = 'profile_photo.jpg';
+  String? _photoUrl;
+
+  static const List<Map<String, String>> _genders = [
+    {'value': 'female', 'label': 'Female'},
+    {'value': 'male', 'label': 'Male'},
+    {'value': 'prefer_not_to_say', 'label': 'Prefer not to say'},
+  ];
 
   bool _loading = false;
+  bool _loadingProfile = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProfile();
+  }
+
+  /// The same account row the website's profile page shows.
+  Future<void> _loadProfile() async {
+    try {
+      final data = await BuyerApi.instance.profile();
+      if (!mounted) return;
+
+      final buyer = data['buyer'];
+      if (buyer is Map) {
+        final row = Map<String, dynamic>.from(buyer);
+        final name = (row['name'] ?? '').toString().trim();
+        final parts = name.split(RegExp(r'\s+'));
+        final firstName = (row['first_name'] ?? '').toString().trim();
+        final lastName = (row['last_name'] ?? '').toString().trim();
+
+        _firstNameCtrl.text =
+            firstName.isNotEmpty ? firstName : (parts.first == name ? '' : parts.first);
+        _lastNameCtrl.text = lastName.isNotEmpty
+            ? lastName
+            : (parts.length > 1 ? parts.skip(1).join(' ') : '');
+        _emailCtrl.text = (row['email'] ?? '').toString();
+        _phoneCtrl.text = (row['contact_no'] ?? '').toString();
+        _birthdayCtrl.text = (row['birthday'] ?? '').toString();
+        _usernameCtrl.text = (row['username'] ?? '').toString();
+        _sex = (row['sex'] ?? '').toString();
+        _photoUrl = row['profile_photo']?.toString();
+      }
+
+      setState(() => _loadingProfile = false);
+    } catch (_) {
+      if (mounted) setState(() => _loadingProfile = false);
+    }
+  }
+
+  String get _initial {
+    final name = _firstNameCtrl.text.trim().isEmpty
+        ? _lastNameCtrl.text.trim()
+        : _firstNameCtrl.text.trim();
+    return name.isEmpty ? 'N' : name.substring(0, 1).toUpperCase();
+  }
 
   @override
   void dispose() {
     for (final c in [
       _firstNameCtrl, _lastNameCtrl, _emailCtrl,
-      _phoneCtrl, _birthdayCtrl,
+      _phoneCtrl, _birthdayCtrl, _usernameCtrl,
     ]) {
       c.dispose();
     }
     super.dispose();
   }
 
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: _T.error),
+    );
+  }
+
+  /// Picks a photo from the gallery and keeps it until Save Changes, so the
+  /// upload happens with the profile fields in one request.
+  Future<void> _pickPhoto() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1024,
+        imageQuality: 85,
+      );
+      if (picked == null) return;
+
+      final bytes = await picked.readAsBytes();
+      if (bytes.lengthInBytes > 2 * 1024 * 1024) {
+        _snack('Choose a photo smaller than 2 MB.');
+        return;
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _photoBytes = bytes;
+        _photoName = picked.name.isEmpty ? 'profile_photo.jpg' : picked.name;
+      });
+    } catch (_) {
+      _snack('Could not open your photos.');
+    }
+  }
+
   Future<void> _pickBirthday() async {
     final now = DateTime.now();
     final picked = await showDatePicker(
       context: context,
-      initialDate: DateTime(1995, 6, 15),
+      initialDate: DateTime.tryParse(_birthdayCtrl.text) ?? DateTime(1995, 6, 15),
       firstDate: DateTime(1920),
       lastDate: DateTime(now.year - 18, now.month, now.day),
     );
@@ -126,20 +229,53 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
     setState(() {});
   }
 
-  void _save() {
+  /// Saves through the website's own profile rules, so an invalid birthday
+  /// or a rejected field shows the server's message instead of a fake success.
+  Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+
     setState(() => _loading = true);
-    Future.delayed(const Duration(milliseconds: 800), () {
+
+    try {
+      await BuyerApi.instance.updateProfile(
+        {
+          'first_name': _firstNameCtrl.text.trim(),
+          'last_name': _lastNameCtrl.text.trim(),
+          if (_usernameCtrl.text.trim().isNotEmpty)
+            'username': _usernameCtrl.text.trim(),
+          if (_birthdayCtrl.text.trim().isNotEmpty)
+            'birthday': _birthdayCtrl.text.trim(),
+          if (_sex.isNotEmpty) 'sex': _sex,
+        },
+        photoBytes: _photoBytes,
+        photoName: _photoName,
+      );
+
       if (!mounted) return;
-      setState(() => _loading = false);
-      Navigator.pop(context);
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.pop(context, true);
+      messenger.showSnackBar(
         const SnackBar(
-          content: Text('Profile updated successfully.'),
+          content: Text('Profile updated.'),
           backgroundColor: _T.secondary,
         ),
       );
-    });
+    } on BuyerApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message), backgroundColor: _T.error),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not save your profile. Check your connection.'),
+          backgroundColor: _T.error,
+        ),
+      );
+    }
   }
 
   @override
@@ -147,7 +283,11 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
     return Scaffold(
       backgroundColor: _T.background,
       appBar: _buildAppBar(context),
-      body: Form(
+      body: _loadingProfile
+          ? const Center(
+              child: CircularProgressIndicator(color: _T.primaryContainer),
+            )
+          : Form(
         key: _formKey,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
@@ -158,7 +298,13 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: _buildBottomBar(),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildBottomBar(),
+          const BuyerNavBar(current: BuyerTab.account),
+        ],
+      ),
     );
   }
 
@@ -237,21 +383,19 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
                     ),
                   ],
                 ),
-                child: Container(
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: _T.secondaryContainer,
-                  ),
-                  alignment: Alignment.center,
-                  child: const Text(
-                    'J',
-                    style: TextStyle(
-                      fontFamily: _T.serif,
-                      color: _T.primaryContainer,
-                      fontSize: 40,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
+                child: ClipOval(
+                  child: _photoBytes != null
+                      ? Image.memory(_photoBytes!,
+                          width: 104, height: 104, fit: BoxFit.cover)
+                      : (_photoUrl ?? '').isNotEmpty
+                          ? Image.network(
+                              _photoUrl!,
+                              width: 104,
+                              height: 104,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => _initialAvatar(),
+                            )
+                          : _initialAvatar(),
                 ),
               ),
               Positioned(
@@ -285,7 +429,7 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
           children: [
             // Photo actions are design-only for now (no handlers existed)
             GestureDetector(
-              onTap: () {},
+              onTap: _pickPhoto,
               child: Text('Change Photo',
                   style: _T.labelMd.copyWith(color: _T.primaryContainer)),
             ),
@@ -396,6 +540,32 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
           ),
           const SizedBox(height: 16),
 
+          // Username (same field and rule as the website's profile form)
+          _field(
+            label: 'Username',
+            controller: _usernameCtrl,
+            icon: Icons.alternate_email,
+            validator: (v) {
+              final value = (v ?? '').trim();
+              if (value.isEmpty) return null;
+              if (value.length < 3) return 'At least 3 characters';
+              if (!RegExp(r'^[a-zA-Z0-9._]+$').hasMatch(value)) {
+                return 'Letters, numbers, dots and underscores only';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Letters, numbers, dots and underscores. 3 to 30 characters.',
+            style: _T.bodySm,
+          ),
+          const SizedBox(height: 16),
+
+          _buildGender(),
+
+          const SizedBox(height: 16),
+
           // Email (read-only per original label)
           _field(
             label: 'Email (read-only)',
@@ -413,12 +583,17 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
 
           // Phone
           _field(
-            label: 'Phone Number',
+            label: 'Phone Number (read-only)',
             controller: _phoneCtrl,
             icon: Icons.phone_outlined,
             keyboardType: TextInputType.phone,
-            validator: (v) =>
-                (v == null || v.isEmpty) ? 'Required' : null,
+            validator: null,
+            readOnly: true,
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Your contact number comes from your saved delivery addresses.',
+            style: _T.bodySm,
           ),
           const SizedBox(height: 16),
 
@@ -440,6 +615,63 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
     );
   }
 
+  /// Gender pills, stored in the same `sex` column the website writes.
+  Widget _buildGender() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Gender', style: _T.labelMd.copyWith(color: _T.onSurface)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final gender in _genders)
+              ChoiceChip(
+                label: Text(
+                  gender['label']!,
+                  style: _T.bodySm.copyWith(
+                    color: _sex == gender['value']
+                        ? Colors.white
+                        : _T.onSurfaceVariant,
+                  ),
+                ),
+                selected: _sex == gender['value'],
+                showCheckmark: false,
+                onSelected: (_) => setState(
+                  () => _sex = _sex == gender['value'] ? '' : gender['value']!,
+                ),
+                selectedColor: _T.primaryContainer,
+                backgroundColor: _T.surfaceLow,
+                side: BorderSide(color: _T.outlineVariant.withOpacity(0.4)),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _initialAvatar() {
+    return Container(
+      width: 104,
+      height: 104,
+      alignment: Alignment.center,
+      decoration: const BoxDecoration(
+        shape: BoxShape.circle,
+        color: _T.secondaryContainer,
+      ),
+      child: Text(
+        _initial,
+        style: const TextStyle(
+          fontFamily: _T.serif,
+          color: _T.primaryContainer,
+          fontSize: 40,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
   // ----------------------------------------------------------
   // Field helper: label on top, soft filled input below
   // ----------------------------------------------------------
@@ -455,6 +687,7 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
     IconData? icon,
     TextInputType? keyboardType,
     required String? Function(String?)? validator,
+    bool readOnly = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -468,6 +701,7 @@ class _MockupEditProfileScreenState extends State<MockupEditProfileScreen> {
           controller: controller,
           keyboardType: keyboardType,
           validator: validator,
+          readOnly: readOnly,
           style: _T.bodyMd,
           cursorColor: _T.primaryContainer,
           decoration: InputDecoration(
