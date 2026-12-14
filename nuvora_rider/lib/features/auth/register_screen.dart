@@ -11,9 +11,18 @@ import '../../theme/app_colors.dart';
 import 'login_screen.dart';
 import 'rider_email_otp_sheet.dart';
 
+/// One logistics company offered in the rider application form.
+class _LogisticsPartner {
+  const _LogisticsPartner({required this.id, required this.name});
+
+  /// The company's `users.id`, sent to the API as `logistic_id`.
+  final String id;
+  final String name;
+}
+
 /// Rider registration: 4 steps with a segmented progress bar, mirroring the
 /// information the rider must supply — personal details, vehicle documents,
-/// address, then a review before submitting.
+/// logistics partner and address, then a review before submitting.
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
 
@@ -38,6 +47,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
   String? _sex;
   String? _vehicleType;
   String? _dlCode;
+  List<_LogisticsPartner> _logistics = const [];
+  String? _logisticId;
+  String? _logisticName;
+  bool _loadingLogistics = true;
+  String? _logisticsError;
   String? _province;
   String? _city;
   String? _barangay;
@@ -102,7 +116,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       'ownerAddress',
       'regExp',
     ],
-    2: ['phone', 'province', 'city', 'barangay', 'street', 'zip'],
+    2: ['logistic', 'phone', 'province', 'city', 'barangay', 'street', 'zip'],
     3: ['agreed'],
   };
 
@@ -159,6 +173,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _fields[id] = TextEditingController();
     }
     _loadProvinces();
+    _loadLogistics();
   }
 
   @override
@@ -197,6 +212,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         return _sex == null ? 'Select an option.' : null;
       case 'vehicleType':
         return _vehicleType == null ? 'Select an option.' : null;
+      case 'logistic':
+        return _logisticId == null
+            ? 'Select the logistics company you are applying into.'
+            : null;
       case 'dlCode':
         return _dlCode == null ? 'Select a license code.' : null;
       case 'province':
@@ -332,6 +351,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     setState(() => _submitting = true);
     try {
       final result = await RiderApi.instance.register({
+        'logistic_id': _logisticId ?? '',
         'first_name': _value('firstName'),
         'last_name': _value('lastName'),
         'middle_initial': _value('middleInitial'),
@@ -588,7 +608,51 @@ class _RegisterScreenState extends State<RegisterScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  // ── Philippine address (live PSGC data) ──────────────────────────────
+  // ── Logistics partner (which company the rider applies into) ─────────
+  Future<void> _loadLogistics() async {
+    setState(() {
+      _loadingLogistics = true;
+      _logisticsError = null;
+    });
+    try {
+      final partners = await RiderApi.instance.logistics();
+      if (!mounted) return;
+      setState(() {
+        _logistics = [
+          for (final partner in partners)
+            if ((partner['id']?.toString() ?? '').isNotEmpty &&
+                (partner['name']?.toString().trim() ?? '').isNotEmpty)
+              _LogisticsPartner(
+                id: partner['id'].toString(),
+                name: partner['name'].toString().trim(),
+              ),
+        ];
+        _loadingLogistics = false;
+      });
+    } on RiderApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _logisticsError = error.message;
+        _loadingLogistics = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _logisticsError = 'Could not load the logistics companies.';
+        _loadingLogistics = false;
+      });
+    }
+  }
+
+  void _chooseLogistics(_LogisticsPartner partner) {
+    setState(() {
+      _logisticId = partner.id;
+      _logisticName = partner.name;
+      _flagged.remove('logistic');
+    });
+  }
+
+  // ── Philippine address (live PSGC data) ──────────────────────────
   Future<void> _loadProvinces() async {
     setState(() {
       _loadingProvinces = true;
@@ -705,6 +769,93 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _barangay = place.name;
       _flagged.remove('barangay');
     });
+  }
+
+  /// The dropdown of approved logistics companies; the rider picks the one
+  /// their application is sent to.
+  Widget _logisticsPicker() {
+    if (_logisticsError != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+            decoration: BoxDecoration(
+              color: AppColors.card,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.danger, width: 1.2),
+            ),
+            child: Text(
+              _logisticsError!,
+              style: const TextStyle(fontSize: 13, color: AppColors.danger),
+            ),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _loadLogistics,
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.primaryDark,
+                minimumSize: const Size(50, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                textStyle: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              child: const Text('Try again'),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final names = [for (final partner in _logistics) partner.name];
+    final selected = names.contains(_logisticName) ? _logisticName : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DropdownButtonFormField<String>(
+          // ignore: deprecated_member_use
+          value: selected,
+          initialValue: selected,
+          isExpanded: true,
+          style: const TextStyle(fontSize: 14, color: AppColors.ink),
+          decoration: _decoration(
+            hint: _loadingLogistics
+                ? 'Loading logistics companies…'
+                : (names.isEmpty
+                      ? 'No logistics company is available'
+                      : 'Select logistics company'),
+            icon: Icons.local_shipping_outlined,
+          ),
+          items: [
+            for (final name in names)
+              DropdownMenuItem(
+                value: name,
+                child: Text(name, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: _loadingLogistics || names.isEmpty
+              ? null
+              : (name) {
+                  if (name == null) return;
+                  _chooseLogistics(
+                    _logistics.firstWhere((partner) => partner.name == name),
+                  );
+                },
+        ),
+        if (!_loadingLogistics && names.isEmpty) ...[
+          const SizedBox(height: 6),
+          const Text(
+            'No logistics company is accepting rider applications right now.',
+            style: TextStyle(fontSize: 12, color: AppColors.muted),
+          ),
+        ],
+      ],
+    );
   }
 
   /// A tappable field that opens the searchable list of every option, so all
@@ -1715,6 +1866,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _section(
+          'Logistics Partner',
+          'Choose the logistics company you want to ride for. It decides which '
+              'station hub reviews your application.',
+        ),
+        const SizedBox(height: 18),
+        _col(
+          'logistic',
+          'Logistics Company',
+          _logisticsPicker(),
+          required: true,
+        ),
+        const SizedBox(height: 26),
+        _section(
           'Contact & Address',
           'Tell us how to reach you and where you live.',
         ),
@@ -1817,6 +1981,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     final rows = <(String, String)>[
       ('Full Name', fullName.isEmpty ? '—' : fullName),
+      ('Logistics Partner', v(_logisticName ?? '')),
       ('Phone Number', v(_value('phone'))),
       ('Province', v(_province ?? '')),
       ('Municipality / City', v(_city ?? '')),

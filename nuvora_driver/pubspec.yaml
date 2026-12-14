@@ -1,0 +1,47 @@
+name: nuvora_driver
+description: "Nuvora Transport Driver app."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+  # Same packages the Nuvora Rider app uses: the Nuvora driver API, secure
+  # token storage and camera/gallery document uploads for the licence.
+  http: ^1.6.0
+  flutter_secure_storage: ^10.3.4
+  image_picker: ^1.1.2
+  # Camera reader for the load scan before dispatch.
+  mobile_scanner: ^7.4.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+
+  # Generates the app icon for Android + iOS
+  # Run: dart run flutter_launcher_icons
+  flutter_launcher_icons: ^0.14.4
+
+# ── App icon (Courier truck design) ──────────────────────────
+flutter_launcher_icons:
+  android: true
+  ios: true
+  min_sdk_android: 21
+  # Full-bleed square, no rounded corners (iOS + legacy Android)
+  image_path: "assets/icon/app_icon.png"
+  remove_alpha_ios: true
+  # Android 8+ adaptive icon (same design, sized for the safe zone)
+  adaptive_icon_background: "assets/icon/app_icon_bg.png"
+  adaptive_icon_foreground: "assets/icon/app_icon_fg.png"
+  adaptive_icon_foreground_inset: 0
+
+flutter:
+  uses-material-design: true

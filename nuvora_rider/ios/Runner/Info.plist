@@ -8,6 +8,13 @@
 	<string>Nuvora Rider uses the camera to scan parcel QR codes and to take proof-of-delivery photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Nuvora Rider uses your photos so you can attach a proof-of-delivery picture.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Nuvora Rider shows your position on the route map so you can follow the way to the seller or the buyer.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>tel</string>
+		<string>sms</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
