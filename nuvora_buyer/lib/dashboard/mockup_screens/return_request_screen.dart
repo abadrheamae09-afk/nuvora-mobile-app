@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/api/buyer_api.dart';
+import '../../core/navigation/buyer_nav_bar.dart';
 import '../../core/widgets/buyer_product_image.dart';
 
 class _N {
@@ -335,6 +336,7 @@ class _BuyerReturnRequestScreenState extends State<BuyerReturnRequestScreen> {
         title: Text('Return / Refund', style: _serif(size: 19)),
       ),
       body: _buildBody(),
+      bottomNavigationBar: const BuyerNavBar(),
     );
   }
 

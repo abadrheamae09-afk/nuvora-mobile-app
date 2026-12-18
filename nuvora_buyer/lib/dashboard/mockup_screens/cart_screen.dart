@@ -679,7 +679,7 @@ class _MockupCartScreenState extends State<MockupCartScreen>
     if (_items.isEmpty) {
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 40, 16, 16),
+        padding: const EdgeInsets.fromLTRB(16, 40, 16, kBuyerNavBottomPadding),
         children: [
           MEmptyState(
             icon: Icons.shopping_cart_outlined,
@@ -694,7 +694,7 @@ class _MockupCartScreenState extends State<MockupCartScreen>
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, kBuyerNavBottomPadding),
       children: [
         if (_guest) _buildGuestBanner(),
         if (_warnings > 0) _buildWarningBanner(),
@@ -725,7 +725,7 @@ class _MockupCartScreenState extends State<MockupCartScreen>
       label: 'Loading your cart',
       child: ListView(
         physics: const NeverScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, kBuyerNavBottomPadding),
         children: [
           for (var group = 0; group < 2; group++)
             Container(

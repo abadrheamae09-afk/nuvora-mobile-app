@@ -15,6 +15,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/api/buyer_api.dart';
+import '../../core/navigation/buyer_nav_bar.dart';
 
 // ── Design tokens (same palette as the other buyer screens) ──
 class _C {
@@ -365,6 +366,7 @@ class _BuyerChatScreenState extends State<BuyerChatScreen> {
           _buildComposer(),
         ],
       ),
+      bottomNavigationBar: const BuyerNavBar(),
     );
   }
 

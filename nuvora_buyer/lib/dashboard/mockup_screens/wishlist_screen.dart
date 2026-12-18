@@ -555,7 +555,7 @@ class _MockupWishlistScreenState extends State<MockupWishlistScreen> {
   Widget _buildList() {
     final visible = _visible;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, kBuyerNavBottomPadding),
       children: [
         if (_showBanner && _items.any((e) => e.onSale)) ...[
           _buildPriceDropBanner(),

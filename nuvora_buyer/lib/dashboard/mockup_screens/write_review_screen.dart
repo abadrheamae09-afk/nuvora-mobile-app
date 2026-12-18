@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/api/buyer_api.dart';
+import '../../core/navigation/buyer_nav_bar.dart';
 import '../../core/widgets/buyer_product_image.dart';
 
 class _N {
@@ -227,8 +228,9 @@ class _BuyerWriteReviewScreenState extends State<BuyerWriteReviewScreen> {
         title: Text(_editing ? 'Edit Review' : 'Write a Review',
             style: _serif(size: 19)),
       ),
+      bottomNavigationBar: const BuyerNavBar(),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, kBuyerNavBottomPadding),
         children: [
           _buildItemCard(),
           const SizedBox(height: 14),
