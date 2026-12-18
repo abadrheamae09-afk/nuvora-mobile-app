@@ -896,7 +896,7 @@ class _MockupProfileScreenState extends State<MockupProfileScreen> {
   // ── Version + Sign Out (still returns to the login) ───────
   Widget _buildFooter() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, kBuyerNavBottomPadding),
       child: Column(
         children: [
           SizedBox(

@@ -599,7 +599,7 @@ class _MockupNotificationsScreenState extends State<MockupNotificationsScreen>
         onRefresh: () => _load(silent: true),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(24, 80, 24, 24),
+          padding: const EdgeInsets.fromLTRB(24, 80, 24, kBuyerNavBottomPadding),
           children: [
             _MState(
               icon: Icons.notifications_none_rounded,
@@ -618,7 +618,7 @@ class _MockupNotificationsScreenState extends State<MockupNotificationsScreen>
       onRefresh: () => _load(silent: true),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, kBuyerNavBottomPadding),
         children: [
           ..._buildSections(_items),
           if (_page < _lastPage) ...[

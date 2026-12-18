@@ -384,7 +384,7 @@ class _MockupSearchResultsScreenState
   // ── Initial state: recent + trending ────────────────────
   Widget _buildInitialState() {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, kBuyerNavBottomPadding),
       children: [
         if (_recentSearches.isNotEmpty) ...[
           Row(
@@ -830,7 +830,7 @@ class _MockupSearchResultsScreenState
     final visible = _visiblePhotoProducts;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, kBuyerNavBottomPadding),
       children: [
         _buildPhotoHeader(visible.length),
         const SizedBox(height: 14),

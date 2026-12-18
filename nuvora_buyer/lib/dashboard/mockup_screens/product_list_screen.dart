@@ -223,7 +223,12 @@ class _MockupProductListScreenState extends State<MockupProductListScreen> {
     final textScale = media.textScaler.scale(1).clamp(1.0, 2.0);
 
     return GridView.builder(
-      padding: const EdgeInsets.all(gridPadding),
+      padding: const EdgeInsets.fromLTRB(
+        gridPadding,
+        gridPadding,
+        gridPadding,
+        kBuyerNavBottomPadding,
+      ),
       itemCount: _products.length,
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: columns,

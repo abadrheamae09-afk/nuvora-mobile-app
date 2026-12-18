@@ -24,14 +24,15 @@
 // stored token, so the login session survives.
 // ============================================================
 
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import '../api/buyer_api.dart';
 import '../data/buyer_guest_cart.dart';
 import '../widgets/buyer_top_actions.dart';
 import '../../dashboard/mockup_screens/home_screen.dart';
+import '../../dashboard/mockup_screens/live_screen.dart';
+import '../../dashboard/mockup_screens/flash_deals_screen.dart';
 import '../../dashboard/mockup_screens/wishlist_screen.dart';
 import '../../dashboard/mockup_screens/notifications_screen.dart';
 import '../../dashboard/mockup_screens/profile_screen.dart';
@@ -42,18 +43,21 @@ import '../../dashboard/mockup_screens/chat_thread_screen.dart';
 import '../../dashboard/mockup_screens/cart_screen.dart';
 import '../../dashboard/mockup_screens/checkout_screen.dart';
 
-// ── Design tokens (copied from the rider bar) ───────────────
+// ── Design tokens ───────────────────────────────────────────
 class _NavColors {
-  static const bar = Color(0xD2FFFFFF); // white @ 82%
-  static const border = Color(0x3316A34A); // green @ 20%
-  static const shadow = Color(0x1F064E3B);
-  static const pill = Color(0xFF0F7A38); // rider primaryDark
-  static const iconMuted = Color(0xFF6B7C72); // rider muted
-  static const badge = Color(0xFFDC2626); // rider danger
+  static const bar = Colors.white;
+  static const border = Color(0x14072417);
+  static const shadow = Color(0x29072417);
+  static const pill = Color(0xFF072417); // deep green
+  static const iconMuted = Color(0xFF64766B); // gray-green
+  static const badge = Color(0xFFBA1A1A); // error red
 }
 
+/// Bottom padding every page should keep so content clears the floating bar.
+const double kBuyerNavBottomPadding = 112;
+
 /// The buyer app's top-level destinations.
-enum BuyerTab { home, wishlist, notifications, account }
+enum BuyerTab { home, live, wishlist, notifications, account }
 
 // ── Detail-page navigation ───────────────────────────────────
 //
@@ -80,6 +84,15 @@ Route<void> buyerStoreRoute(int sellerId, {BuyerTab? from}) =>
 Route<void> buyerMessagesRoute() => MaterialPageRoute<void>(
       builder: (_) => const MockupMessagesScreen(),
     );
+
+/// The Flash Deals page — a child of Home, so Home stays highlighted.
+Route<void> buyerFlashDealsRoute() => MaterialPageRoute<void>(
+      builder: (_) => const MockupFlashDealsScreen(),
+    );
+
+void openBuyerFlashDeals(BuildContext context) {
+  Navigator.of(context).push(buyerFlashDealsRoute());
+}
 
 /// One buyer ↔ store thread — the same `conversations` row the inbox
 /// lists, the website's /messages shows and the seller answers in
@@ -264,7 +277,13 @@ const List<BuyerNavItem> buyerNavItems = <BuyerNavItem>[
     tab: BuyerTab.home,
     label: 'Home',
     icon: Icons.storefront_outlined,
-    activeIcon: Icons.storefront,
+    activeIcon: Icons.storefront_rounded,
+  ),
+  BuyerNavItem(
+    tab: BuyerTab.live,
+    label: 'Live',
+    icon: Icons.live_tv_outlined,
+    activeIcon: Icons.live_tv_rounded,
   ),
   BuyerNavItem(
     tab: BuyerTab.wishlist,
@@ -280,7 +299,7 @@ const List<BuyerNavItem> buyerNavItems = <BuyerNavItem>[
   ),
   BuyerNavItem(
     tab: BuyerTab.account,
-    label: 'Account',
+    label: 'Me',
     icon: Icons.person_outline_rounded,
     activeIcon: Icons.person_rounded,
   ),
@@ -291,6 +310,8 @@ Widget buyerTabScreen(BuyerTab tab, {bool showNavBar = true}) {
   switch (tab) {
     case BuyerTab.home:
       return MockupHomeScreen(showNavBar: showNavBar);
+    case BuyerTab.live:
+      return MockupLiveScreen(showNavBar: showNavBar);
     case BuyerTab.wishlist:
       return MockupWishlistScreen(showNavBar: showNavBar);
     case BuyerTab.notifications:
@@ -334,6 +355,11 @@ class BuyerTabs {
   /// Set by a detail page, applied and cleared by the shell.
   static final ValueNotifier<BuyerTab?> requested =
       ValueNotifier<BuyerTab?>(null);
+
+  /// The tab currently shown by the live shell. Pushed pages use it so
+  /// their bar highlights the same tab as the page underneath.
+  static final ValueNotifier<BuyerTab> active =
+      ValueNotifier<BuyerTab>(BuyerTab.home);
 
   static void request(BuyerTab tab) => requested.value = tab;
 }
@@ -379,6 +405,7 @@ class _BuyerTabShellState extends State<BuyerTabShell>
   void initState() {
     super.initState();
     _current = widget.initialTab;
+    BuyerTabs.active.value = _current;
     _screens = [
       for (final item in buyerNavItems) buyerTabScreen(item.tab, showNavBar: false),
     ];
@@ -414,6 +441,7 @@ class _BuyerTabShellState extends State<BuyerTabShell>
 
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    BuyerTabs.active.value = tab;
     setState(() => _current = tab);
     if (reduceMotion) {
       _fade.value = 1;
@@ -492,7 +520,10 @@ class BuyerNavCounts {
   }
 }
 
-/// Frosted, floating bottom navigation bar shared by every buyer screen.
+/// Floating, rounded-full bottom navigation bar shared by every buyer screen.
+///
+/// One bar, one style, one position: 8px from the screen edges, white with a
+/// soft shadow, equal-width cells so switching screens never shifts layout.
 class BuyerNavBar extends StatefulWidget {
   const BuyerNavBar({
     super.key,
@@ -500,7 +531,7 @@ class BuyerNavBar extends StatefulWidget {
   });
 
   /// The tab this screen belongs to, used for the active pill.
-  /// Null on detail screens that are not a tab (product, store, ...).
+  /// Null on detail screens: the live shell's current tab is used.
   final BuyerTab? current;
 
   @override
@@ -508,9 +539,7 @@ class BuyerNavBar extends StatefulWidget {
 }
 
 class _BuyerNavBarState extends State<BuyerNavBar> {
-  static const double _pillWidth = 48;
-  static const double _pillHeight = 30;
-  static const double _vPad = 9;
+  static const double _height = 58;
 
   @override
   void initState() {
@@ -521,82 +550,52 @@ class _BuyerNavBarState extends State<BuyerNavBar> {
 
   @override
   Widget build(BuildContext context) {
-    final index = buyerNavItems.indexWhere((item) => item.tab == widget.current);
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    final slideDuration =
-        reduceMotion ? Duration.zero : const Duration(milliseconds: 260);
 
     return SafeArea(
       top: false,
-      minimum: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(36),
-            boxShadow: const [
-              BoxShadow(
-                color: _NavColors.shadow,
-                blurRadius: 22,
-                offset: Offset(0, 6),
+      minimum: const EdgeInsets.only(bottom: 8),
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 448),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 0),
+            child: Container(
+              height: _height,
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+              decoration: BoxDecoration(
+                color: _NavColors.bar,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: _NavColors.border),
+                boxShadow: const [
+                  BoxShadow(
+                    color: _NavColors.shadow,
+                    blurRadius: 22,
+                    offset: Offset(0, 8),
+                  ),
+                ],
               ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(36),
-            // Frosted glass: the page behind the bar is blurred.
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                decoration: BoxDecoration(
-                  color: _NavColors.bar,
-                  borderRadius: BorderRadius.circular(36),
-                  border: Border.all(color: _NavColors.border),
-                ),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final cell = constraints.maxWidth / buyerNavItems.length;
-                    final left =
-                        cell * index + (cell - _pillWidth) / 2;
-
-                    return SizedBox(
-                      height: _pillHeight + _vPad * 2,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          if (index >= 0)
-                            AnimatedPositioned(
-                              duration: slideDuration,
-                              curve: Curves.easeOutCubic,
-                              left: left,
-                              top: _vPad,
-                              width: _pillWidth,
-                              height: _pillHeight,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: _NavColors.pill,
-                                  borderRadius:
-                                      BorderRadius.circular(_pillHeight / 2),
-                                ),
-                              ),
-                            ),
-                          Row(
-                            children: [
-                              for (var i = 0; i < buyerNavItems.length; i++)
-                                _buildItem(
-                                  buyerNavItems[i],
-                                  i == index,
-                                  reduceMotion: reduceMotion,
-                                ),
-                            ],
+              child: ValueListenableBuilder<BuyerTab>(
+                valueListenable: BuyerTabs.active,
+                builder: (context, activeTab, _) {
+                  final current = widget.current ?? activeTab;
+                  return Row(
+                    children: [
+                      for (final item in buyerNavItems)
+                        Expanded(
+                          child: _buildItem(
+                            context,
+                            item,
+                            item.tab == current,
+                            reduceMotion: reduceMotion,
                           ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
+                        ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -606,55 +605,73 @@ class _BuyerNavBarState extends State<BuyerNavBar> {
   }
 
   Widget _buildItem(
+    BuildContext context,
     BuyerNavItem item,
     bool active, {
     required bool reduceMotion,
   }) {
+    final fg = active ? Colors.white : _NavColors.iconMuted;
+
     Widget icon = Icon(
       active ? item.activeIcon : item.icon,
-      size: 23,
-      color: active ? Colors.white : _NavColors.iconMuted,
+      size: 20,
+      color: fg,
     );
 
     if (item.tab == BuyerTab.notifications) {
       icon = ValueListenableBuilder<int>(
         valueListenable: BuyerNavCounts.notifications,
-        builder: (_, count, child) => _Badged(icon: child!, count: count),
+        builder: (_, count, child) => _DotBadge(icon: child!, count: count),
         child: icon,
       );
     }
 
-    return Expanded(
-      child: Semantics(
-        container: true,
-        button: true,
-        selected: active,
-        label: item.label,
-        child: Tooltip(
-          message: item.label,
-          child: InkWell(
-            onTap: () {
-              if (active) {
-                // Already this tab: a product/store page on top of it just
-                // returns to the tab, instead of ignoring the tap.
-                Navigator.of(context).popUntil((route) => route.isFirst);
-                return;
-              }
-              openBuyerTab(context, item.tab);
-            },
-            borderRadius: BorderRadius.circular(16),
-            child: SizedBox(
-              height: _pillHeight + _vPad * 2,
-              child: Center(
-                child: AnimatedScale(
-                  scale: active ? 1.09 : 1,
-                  duration: reduceMotion
-                      ? Duration.zero
-                      : const Duration(milliseconds: 220),
-                  curve: Curves.easeOut,
-                  child: icon,
+    return Semantics(
+      container: true,
+      button: true,
+      selected: active,
+      label: item.label,
+      child: Tooltip(
+        message: item.label,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            if (active) {
+              // Already this tab: a page on top of it returns to the tab.
+              Navigator.of(context).popUntil((route) => route.isFirst);
+              return;
+            }
+            openBuyerTab(context, item.tab);
+          },
+          child: AnimatedContainer(
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(
+              color: active ? _NavColors.pill : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                icon,
+                const SizedBox(height: 2),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    item.label,
+                    maxLines: 1,
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 9.5,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      color: fg,
+                      height: 1.1,
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
         ),
@@ -663,40 +680,29 @@ class _BuyerNavBarState extends State<BuyerNavBar> {
   }
 }
 
-class _Badged extends StatelessWidget {
-  const _Badged({required this.icon, required this.count});
+/// Small red unread dot on the Notifications icon.
+class _DotBadge extends StatelessWidget {
+  const _DotBadge({required this.icon, required this.count});
 
   final Widget icon;
   final int count;
 
   @override
   Widget build(BuildContext context) {
-    if (count <= 0) return icon;
-
     return Stack(
       clipBehavior: Clip.none,
       children: [
         icon,
         Positioned(
-          top: -5,
-          right: -11,
+          top: -1,
+          right: -4,
           child: Container(
-            constraints: const BoxConstraints(minWidth: 16),
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+            width: 7,
+            height: 7,
             decoration: BoxDecoration(
               color: _NavColors.badge,
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(color: Colors.white, width: 1.4),
-            ),
-            child: Text(
-              count > 99 ? '99+' : '$count',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 9,
-                height: 1.2,
-                fontWeight: FontWeight.w800,
-              ),
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 1.2),
             ),
           ),
         ),

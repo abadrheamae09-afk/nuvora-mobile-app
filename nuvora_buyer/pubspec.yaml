@@ -29,6 +29,7 @@ dependencies:
   # script needs AGP 9 / Kotlin 2.3; this app builds with AGP 8.11 /
   # Kotlin 2.2. 12.x still provides openAppSettings().
   permission_handler: ^12.0.3
+  flutter_staggered_grid_view: 0.7.0
 
 dev_dependencies:
   flutter_test:

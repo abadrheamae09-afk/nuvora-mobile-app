@@ -9,6 +9,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/api/buyer_api.dart';
+import '../../core/navigation/buyer_nav_bar.dart';
 import '../../core/widgets/buyer_product_image.dart';
 
 class _N {
@@ -356,6 +357,7 @@ class _BuyerReturnStatusScreenState extends State<BuyerReturnStatusScreen> {
         title: Text('Return Status', style: _serif(size: 19)),
       ),
       body: _buildBody(),
+      bottomNavigationBar: const BuyerNavBar(),
     );
   }
 
